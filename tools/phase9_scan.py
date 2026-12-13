@@ -1,20 +1,21 @@
 """Block release on unverified files, Python pins, or direct Chroma advisories."""
+
 import argparse
-from concurrent.futures import ThreadPoolExecutor
-from hashlib import sha256
-from importlib import metadata, util
 import json
-from pathlib import Path
 import re
 import subprocess
 import sys
 import tomllib
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+from importlib import metadata, util
+from pathlib import Path
 from urllib.parse import urlencode
 
 if __package__:
-    from .phase9_chroma import ChromaError, RELEASE, VERSION, https_open, verify
+    from .phase9_chroma import RELEASE, VERSION, ChromaError, https_open, verify
 else:
-    from phase9_chroma import ChromaError, RELEASE, VERSION, https_open, verify
+    from phase9_chroma import RELEASE, VERSION, ChromaError, https_open, verify
 
 ROOT = Path(__file__).resolve().parents[1]
 CARGO_SHA = "ccc181d8494e9f5bc0ce26999384983aa63e49cfbea1a89d5c954c7529313a4a"
@@ -25,7 +26,9 @@ RAW = frozenset({"raw.githubusercontent.com"})
 CARGO_LOCK = f"https://raw.githubusercontent.com/chroma-core/chroma/{RELEASE}/Cargo.lock"
 RUSTSEC_TREE = "https://api.github.com/repos/RustSec/advisory-db/git/trees/main?recursive=1"
 GITHUB_ADVISORIES = "https://api.github.com/advisories"
-SECRET = re.compile(rb"(?i)BEGIN (?:OPENSSH|RSA|EC|DSA)? ?PRIVATE KEY|sk-[a-zA-Z0-9_-]{20,}|gh[pousr]_[a-zA-Z0-9]{30,}|github_pat_[\w]{20,}|AKIA[A-Z0-9]{16}|(?:OPENAI_API_KEY|GH_TOKEN|GITHUB_TOKEN)\s*=\s*[\w-]{10,}")
+SECRET = re.compile(
+    rb"(?i)BEGIN (?:OPENSSH|RSA|EC|DSA)? ?PRIVATE KEY|sk-[a-zA-Z0-9_-]{20,}|gh[pousr]_[a-zA-Z0-9]{30,}|github_pat_[\w]{20,}|AKIA[A-Z0-9]{16}|(?:OPENAI_API_KEY|GH_TOKEN|GITHUB_TOKEN)\s*=\s*[\w-]{10,}"
+)
 PIN = re.compile(r"([A-Za-z0-9._-]+)(?:\[(binary)\])?==([0-9][0-9A-Za-z.+!-]*)")
 RUST_PACKAGE = re.compile(r"chroma(?:[a-z0-9_-]*)\Z")
 RUST_ADVISORY_PATH = re.compile(r"crates/(chroma[a-z0-9_-]*)/(RUSTSEC-\d{4}-\d+)\.md\Z")
@@ -40,15 +43,21 @@ class ScanError(ValueError):
 
 def candidate_files():
     if (ROOT / ".git").exists() or (ROOT / ".git").is_symlink():
-        top = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], cwd=ROOT, text=True).strip()).resolve()
+        top = Path(
+            subprocess.check_output(["git", "rev-parse", "--show-toplevel"], cwd=ROOT, text=True).strip()
+        ).resolve()
         if top != ROOT:
             raise ScanError("the Git root must match this project")
         names = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).split(b"\0")
         return [ROOT / Path(name.decode()) for name in names if name]
-    files = [path for path in ROOT.iterdir()
-             if (path.is_file() or path.is_symlink()) and path.name != ".DS_Store"
-             and (not path.name.startswith(".env") or path.name == ".env.example")
-             and path.suffix.lower() not in SENSITIVE_SUFFIXES]
+    files = [
+        path
+        for path in ROOT.iterdir()
+        if (path.is_file() or path.is_symlink())
+        and path.name != ".DS_Store"
+        and (not path.name.startswith(".env") or path.name == ".env.example")
+        and path.suffix.lower() not in SENSITIVE_SUFFIXES
+    ]
     for name in PUBLIC_TREES:
         directory = ROOT / name
         if directory.is_symlink():
@@ -64,10 +73,14 @@ def check_files():
     if not files:
         raise ScanError("project files are missing")
     for file in files:
-        if (file.is_symlink() or not file.is_file() or not file.resolve().is_relative_to(ROOT)
-                or file.suffix.lower() in SENSITIVE_SUFFIXES
-                or (file.name.startswith(".env") and file.name != ".env.example")
-                or "private" in file.relative_to(ROOT).parts):
+        if (
+            file.is_symlink()
+            or not file.is_file()
+            or not file.resolve().is_relative_to(ROOT)
+            or file.suffix.lower() in SENSITIVE_SUFFIXES
+            or (file.name.startswith(".env") and file.name != ".env.example")
+            or "private" in file.relative_to(ROOT).parts
+        ):
             raise ScanError("project file path check failed")
         if SECRET.search(file.read_bytes()):
             raise ScanError("project content check failed")
@@ -143,21 +156,30 @@ def _rustsec_candidates(direct):
     tree = public_json(RUSTSEC_TREE, GITHUB)
     entries = tree.get("tree")
     tree_sha = tree.get("sha", "")
-    if not re.fullmatch(r"[0-9a-f]{40}", tree_sha) or tree.get("truncated") is not False or not isinstance(entries, list) or not any(
-        entry.get("path", "").startswith("crates/") for entry in entries
+    if (
+        not re.fullmatch(r"[0-9a-f]{40}", tree_sha)
+        or tree.get("truncated") is not False
+        or not isinstance(entries, list)
+        or not any(entry.get("path", "").startswith("crates/") for entry in entries)
     ):
         raise ScanError("RustSec tree is missing or truncated")
     crates = {name for name, _ in direct}
-    candidates = sorted({match[2] for entry in entries
-                         if entry.get("type") == "blob" and (match := RUST_ADVISORY_PATH.fullmatch(entry.get("path", "")))
-                         and match[1] in crates})
+    candidates = sorted(
+        {
+            match[2]
+            for entry in entries
+            if entry.get("type") == "blob"
+            and (match := RUST_ADVISORY_PATH.fullmatch(entry.get("path", "")))
+            and match[1] in crates
+        }
+    )
     return candidates, tree_sha
 
 
 def _github_affected(direct):
     active = set()
     for start in range(0, len(direct), 15):
-        names = ",".join(f"{name}@{version}" for name, version in direct[start:start + 15])
+        names = ",".join(f"{name}@{version}" for name, version in direct[start : start + 15])
         params = urlencode({"ecosystem": "rust", "affects": names, "per_page": 100, "type": "reviewed"})
         url = f"{GITHUB_ADVISORIES}?{params}"
         # The query targets at most 15 package/version pairs. An unexpectedly
@@ -166,7 +188,9 @@ def _github_affected(direct):
             if 'rel="next"' in response.headers.get("Link", ""):
                 raise ScanError("direct Rust advisory lookup requires pagination")
             records = json.load(response)
-        if not isinstance(records, list) or any(not isinstance(record.get("ghsa_id"), str) for record in records):
+        if not isinstance(records, list) or any(
+            not isinstance(record.get("ghsa_id"), str) for record in records
+        ):
             raise ScanError("direct Rust advisory response is incomplete")
         for record in records:
             if not record.get("withdrawn_at"):
@@ -182,10 +206,17 @@ def check_rust():
     # index is conservatively reported for review, rather than silently waived.
     candidates, tree_sha = _rustsec_candidates(direct)
     github = _github_affected(direct)
-    return ({**rust, "direct_crates_checked": len(direct), "cargo_lock_sha256": source_checksum,
-             "rustsec_tree_sha": tree_sha, "rustsec_package_candidates": candidates,
-             "scope": "authenticated release binary and direct Chroma crate names, excluding transitive Rust dependencies"},
-            sorted(set(candidates + github)))
+    return (
+        {
+            **rust,
+            "direct_crates_checked": len(direct),
+            "cargo_lock_sha256": source_checksum,
+            "rustsec_tree_sha": tree_sha,
+            "rustsec_package_candidates": candidates,
+            "scope": "authenticated release binary and direct Chroma crate names, excluding transitive Rust dependencies",
+        },
+        sorted(set(candidates + github)),
+    )
 
 
 def main():
@@ -202,8 +233,17 @@ def main():
     findings = [row for row in packages if row[2]]
     if rust_advisories:
         findings.append(["rust-chroma-direct", VERSION, rust_advisories])
-    print(json.dumps({"tracked_files": scanned, "pinned_packages": len(packages),
-                      "active_advisories": findings, "rust": rust}, sort_keys=True))
+    print(
+        json.dumps(
+            {
+                "tracked_files": scanned,
+                "pinned_packages": len(packages),
+                "active_advisories": findings,
+                "rust": rust,
+            },
+            sort_keys=True,
+        )
+    )
     return int(bool(findings))
 
 

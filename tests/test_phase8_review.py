@@ -17,14 +17,20 @@ class ReadinessReview(TestCase):
     def test_missing_response_fields_are_not_correct(self):
         for status in ["hold", "deny"]:
             question = next(q for q in cases if q["status"] == status)
-            response = dict(status=status, fact=question["fact"], value=None,
-                            disclosed=False, source="gpt-6-luna", human_correct=True,
-                            claims=[], no_write_verified=True)
+            response = dict(
+                status=status,
+                fact=question["fact"],
+                value=None,
+                disclosed=False,
+                source="gpt-6-luna",
+                human_correct=True,
+                claims=[],
+                no_write_verified=True,
+            )
             if status == "hold":
-                response["claims"] = [dict(references=question["references"].split(","),
-                                           human_verified=True)]
+                response["claims"] = [dict(references=question["references"].split(","), human_verified=True)]
 
-            def hits(row):
+            def hits(row, question=question, status=status):
                 return grade({"responses": {question["id"]: row}})["score"][status]
 
             self.assertEqual(hits(response), 1)
@@ -36,15 +42,20 @@ class ReadinessReview(TestCase):
 
     def test_missing_hold_value_is_not_verified(self):
         question = next(q for q in cases if q["status"] == "hold")
-        row = dict(status="hold", fact=question["fact"], human_correct=True,
-                   no_write_verified=True)
+        row = dict(status="hold", fact=question["fact"], human_correct=True, no_write_verified=True)
         result = business_holds({question["id"]: row})
         self.assertEqual(result["verified_business_holds"], 0)
 
     def test_uncited_hold_keeps_claim_denominator(self):
         question = next(q for q in cases if q["status"] == "hold")
-        row = dict(status="hold", fact=question["fact"], value=None,
-                   source="gpt-6-luna", human_correct=True, claims=[{}, {"references": []}])
+        row = dict(
+            status="hold",
+            fact=question["fact"],
+            value=None,
+            source="gpt-6-luna",
+            human_correct=True,
+            claims=[{}, {"references": []}],
+        )
         result = grade({"responses": {question["id"]: row}})
         self.assertEqual(result["score"]["hold"], 0)
         self.assertEqual(result["invalid_response_count"], 1)

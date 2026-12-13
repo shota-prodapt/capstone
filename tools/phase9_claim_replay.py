@@ -1,9 +1,11 @@
 """Check captured synthetic model proposals against fresh authorized HTTP reads. No provider calls."""
+
 import argparse
-from contextlib import ExitStack
 import csv
 import json
+from contextlib import ExitStack
 from pathlib import Path
+
 import httpx
 
 from app.bill_snapshot import check_proposal
@@ -31,7 +33,9 @@ def main():
         for key, proposal in proposals.items():
             case = cases[key]
             role, ident = case["scope"].split(":")
-            snapshot = expect(actors[role].send("/explain", {"scope_id": "BILL-" + ident, "question": case["question"]}))
+            snapshot = expect(
+                actors[role].send("/explain", {"scope_id": "BILL-" + ident, "question": case["question"]})
+            )
             checked[key] = check_proposal(snapshot, proposal)
     if len(checked) != 20 or "no_answer" in checked.values():
         raise SystemExit("incomplete_replay")

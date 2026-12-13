@@ -4,14 +4,18 @@ import re
 
 
 def valid_value(value):
-    return ((type(value) is int and -(1 << 63) <= value < (1 << 63))
-            or (type(value) is str and bool(re.fullmatch(r"[A-Za-z0-9_-]{1,40}", value))))
+    return (type(value) is int and -(1 << 63) <= value < (1 << 63)) or (
+        type(value) is str and bool(re.fullmatch(r"[A-Za-z0-9_-]{1,40}", value))
+    )
 
 
 def valid_references(references):
-    return (isinstance(references, (tuple, list)) and bool(references)
-            and all(type(item) is str and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", item) for item in references)
-            and len(references) == len(set(references)))
+    return (
+        isinstance(references, (tuple, list))
+        and bool(references)
+        and all(type(item) is str and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", item) for item in references)
+        and len(references) == len(set(references))
+    )
 
 
 def match_claim(expected_value, required_references, proposed_value, proposed_references):

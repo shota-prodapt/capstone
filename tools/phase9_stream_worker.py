@@ -1,4 +1,5 @@
 """Drain the application's durable usage queue using a local PostgreSQL connection."""
+
 import argparse
 import json
 import os
@@ -34,8 +35,14 @@ def work(dsn, *, poll=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--database-url-file", type=Path, help="Local DSN file. Defaults to P9_DATABASE_URL_FILE or P9_DATABASE_URL.")
-    parser.add_argument("--poll", type=float, help="Repeat after this many seconds when idle. Omit to drain and exit.")
+    parser.add_argument(
+        "--database-url-file",
+        type=Path,
+        help="Local DSN file. Defaults to P9_DATABASE_URL_FILE or P9_DATABASE_URL.",
+    )
+    parser.add_argument(
+        "--poll", type=float, help="Repeat after this many seconds when idle. Omit to drain and exit."
+    )
     args = parser.parse_args()
     if args.poll is not None and not 0.1 <= args.poll <= 60:
         parser.error("--poll must be between 0.1 and 60 seconds")

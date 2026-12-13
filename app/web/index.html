@@ -1,34 +1,50 @@
 <!doctype html>
 <html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Relay | Revenue assurance</title>
-  <link rel="stylesheet" href="/assets/app.css">
-  <script type="module" src="/assets/app.js"></script>
-</head>
-<body>
-  <a class="skip" href="#content">Skip to workspace</a>
-  <header class="masthead">
-    <a class="brand" href="#incidents"><span class="mark" aria-hidden="true">R</span><span>Relay <small>Revenue assurance</small></span></a>
-    <nav id="navigation" aria-label="Workspace" hidden></nav>
-    <div class="account"><span class="environment">Local simulator</span><span id="identity"></span><button id="sign-out" type="button" hidden>Sign out</button></div>
-  </header>
-  <main id="content" tabindex="-1">
-    <div id="notice" role="status" hidden></div>
-    <div id="workspace" aria-busy="true"><p>Loading workspace…</p></div>
-  </main>
-  <dialog id="confirmation" aria-labelledby="confirmation-title">
-    <form method="dialog">
-      <h2 id="confirmation-title">Confirm change</h2>
-      <p id="confirmation-description"></p>
-      <label id="confirmation-reason-label">Reason <textarea id="confirmation-reason" rows="2" maxlength="240"></textarea></label>
-      <div class="actions">
-        <button type="submit" value="cancel" formnovalidate autofocus>Cancel</button>
-        <button class="primary" type="submit" value="confirm">Confirm</button>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Relay | Revenue assurance</title>
+    <link rel="stylesheet" href="/assets/app.css" />
+    <script type="module" src="/assets/app.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#content">Skip to workspace</a>
+    <header class="masthead">
+      <a class="brand" href="#incidents">
+        <span class="mark" aria-hidden="true">R</span>
+        <span>
+          Relay
+          <small>Revenue assurance</small>
+        </span>
+      </a>
+      <nav id="navigation" aria-label="Workspace" hidden></nav>
+      <div class="account">
+        <span class="environment">Local simulator</span>
+        <span id="identity"></span>
+        <button id="sign-out" type="button" hidden>Sign out</button>
       </div>
-    </form>
-  </dialog>
-  <footer>Relay <span>All financial operations run in the local simulator.</span></footer>
-</body>
+    </header>
+    <main id="content" tabindex="-1">
+      <div id="notice" role="status" hidden></div>
+      <div id="workspace" aria-busy="true"><p>Loading workspace…</p></div>
+    </main>
+    <dialog id="confirmation" aria-labelledby="confirmation-title">
+      <form method="dialog">
+        <h2 id="confirmation-title">Confirm change</h2>
+        <p id="confirmation-description"></p>
+        <label id="confirmation-reason-label">
+          Reason
+          <textarea id="confirmation-reason" rows="2" maxlength="240"></textarea>
+        </label>
+        <div class="actions">
+          <button type="submit" value="cancel" formnovalidate autofocus>Cancel</button>
+          <button class="primary" type="submit" value="confirm">Confirm</button>
+        </div>
+      </form>
+    </dialog>
+    <footer>
+      Relay
+      <span>All financial operations run in the local simulator.</span>
+    </footer>
+  </body>
 </html>

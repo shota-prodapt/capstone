@@ -3,6 +3,7 @@ from io import BytesIO
 from zipfile import ZipFile
 
 import pytest
+
 from tools.phase9_candidate import archive, stage, verify
 
 
@@ -14,7 +15,9 @@ def test_reproducible_app_only_and_single_promotion(tmp_path):
     with ZipFile(BytesIO(data)) as packed:
         names = set(packed.namelist())
         assert {"app/main.py", "app/web/copilot-presentation.js", "tools/phase9_runtime.txt"} <= names
-        assert all(name.startswith(("app/", "tools/phase9_")) or name == "requirements.lock" for name in names)
+        assert all(
+            name.startswith(("app/", "tools/phase9_")) or name == "requirements.lock" for name in names
+        )
     digest = sha256(data).hexdigest()
     stage(path, digest)
     assert verify(tmp_path / "staging/phase9.zip") == data

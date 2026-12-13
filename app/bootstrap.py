@@ -1,9 +1,10 @@
 """Initialize a dedicated demo database and write disposable local account secrets."""
+
 import argparse
 import json
 import os
-from pathlib import Path
 import secrets
+from pathlib import Path
 
 import psycopg
 from psycopg.rows import dict_row
@@ -33,6 +34,7 @@ def initialize(dsn, accounts_file):
         conn.execute((ROOT / "workflow.sql").read_text())
         conn.execute((ROOT / "ops.sql").read_text())
         from .bill_snapshot import install_snapshot
+
         install_snapshot(conn, None)
         stats = seed(conn)
         conn.execute("""
@@ -44,10 +46,13 @@ def initialize(dsn, accounts_file):
         """)
         seed_copilot(conn)
         for username, (role, circle) in STAFF.items():
-            conn.execute("""
+            conn.execute(
+                """
                 INSERT INTO staff(username,role,circle,password_hash) VALUES (%s,%s,%s,%s)
                 ON CONFLICT (username) DO NOTHING
-            """, (username, role, circle, password_hash(accounts[username])))
+            """,
+                (username, role, circle, password_hash(accounts[username])),
+            )
         if stats:
             conn.execute("""
                 INSERT INTO case_access(case_id,username,can_unmask)

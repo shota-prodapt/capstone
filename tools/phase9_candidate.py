@@ -1,24 +1,56 @@
 """Produce a byte-reproducible synthetic app archive, excluding local state and scorers."""
-from hashlib import sha256
-from io import BytesIO
-from pathlib import Path
+
 import argparse
 import os
 import tempfile
+from hashlib import sha256
+from io import BytesIO
+from pathlib import Path
 from zipfile import ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 MEMBERS = (
-    "requirements.lock", "tools/phase9_runtime.txt", "tools/phase9_native.sh",
-    "tools/phase9_chroma.py", "tools/phase9_stream_worker.py",
-    *("app/" + name for name in (
-        "__init__.py", "additional_controls.py", "bill_snapshot.py", "bootstrap.py",
-        "business_grounding.py", "copilot.py", "data.py", "finance.py", "grounding.py",
-        "main.py", "monitor.py", "ops.sql", "privacy.py", "protected_intake.py",
-        "provision.py", "public_aggregate_profile.json", "public_profiles.py", "revenue.py",
-        "schema.sql", "security.py", "workflow.sql", "web/app.css", "web/app.js",
-        "web/copilot-presentation.js", "web/index.html",
-    )),
+    "requirements.lock",
+    "tools/phase9_runtime.txt",
+    "tools/phase9_native.sh",
+    "tools/phase9_chroma.py",
+    "tools/phase9_models.py",
+    "tools/phase9_stack.py",
+    "tools/phase9_stream_worker.py",
+    *(
+        "app/" + name
+        for name in (
+            "__init__.py",
+            "additional_controls.py",
+            "bill_snapshot.py",
+            "bootstrap.py",
+            "business_grounding.py",
+            "cloud_verifier.py",
+            "vector_search.py",
+            "copilot_catalog.py",
+            "copilot.py",
+            "data.py",
+            "finance.py",
+            "grounding.py",
+            "main.py",
+            "monitor.py",
+            "ops.sql",
+            "privacy.py",
+            "protected_intake.py",
+            "provision.py",
+            "public_aggregate_profile.json",
+            "public_profiles.py",
+            "rag.py",
+            "revenue.py",
+            "schema.sql",
+            "security.py",
+            "workflow.sql",
+            "web/app.css",
+            "web/app.js",
+            "web/copilot-presentation.js",
+            "web/index.html",
+        )
+    ),
 )
 
 

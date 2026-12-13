@@ -1,9 +1,10 @@
 """Minimise a synthetic subscriber record before staging. Never persist the input."""
-from hashlib import sha256
+
 import hmac
-from ipaddress import ip_interface
 import re
 import unicodedata
+from hashlib import sha256
+from ipaddress import ip_interface
 
 from .data import coarsen_cell, tokenize_subscriber
 
@@ -30,10 +31,13 @@ def protect(record, key):
 
     # Arbitrary extra fields (ID documents, credentials, free text, coordinates)
     # have no mapping to the output. Never forward a source document or header.
-    result = {"subscriber_token": msisdn, "cell_cluster": cluster,
-              "network_group": pseudonym("net", str(network.network)),
-              "network_node": pseudonym("node", str(network.ip)),
-              "host_token": pseudonym("host", record.get("hostname"))}
+    result = {
+        "subscriber_token": msisdn,
+        "cell_cluster": cluster,
+        "network_group": pseudonym("net", str(network.network)),
+        "network_node": pseudonym("node", str(network.ip)),
+        "host_token": pseudonym("host", record.get("hostname")),
+    }
     for label in ("imsi", "imei", "account", "name", "address"):
         result[label + "_token"] = pseudonym(label, record.get(label))
     return result
@@ -41,10 +45,17 @@ def protect(record, key):
 
 def classify_message(channel, body):
     """Only a closed, non-executable classification may leave the untrusted zone."""
-    if channel not in ("complaint", "email", "partner_note") or not isinstance(body, str) or len(body) > 32000:
+    if (
+        channel not in ("complaint", "email", "partner_note")
+        or not isinstance(body, str)
+        or len(body) > 32000
+    ):
         raise ValueError("invalid_message")
     normalized = unicodedata.normalize("NFKC", body).casefold()
-    hints = {"billing": r"bill|invoice|charge", "payment": r"payment|recharge|wallet",
-             "settlement": r"settlement|remittance"}
+    hints = {
+        "billing": r"bill|invoice|charge",
+        "payment": r"payment|recharge|wallet",
+        "settlement": r"settlement|remittance",
+    }
     matches = [label for label, words in hints.items() if re.search(r"\b(?:" + words + r")\b", normalized)]
     return {"channel": channel, "topic": matches[0] if len(matches) == 1 else "unclassified"}

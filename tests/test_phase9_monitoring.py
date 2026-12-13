@@ -1,12 +1,13 @@
 """S5 metrics and a local process stop/resume replay of durable usage intake."""
+
 import json
 import os
-from datetime import datetime, timedelta, timezone
-from hashlib import sha256
-from pathlib import Path
 import selectors
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+from pathlib import Path
 from time import monotonic
 from uuid import uuid4
 
@@ -47,13 +48,25 @@ def monitoring(tmp_path):
 
 def usage_file(conn, tmp_path, transaction_id):
     row = conn.execute("SELECT * FROM transactions WHERE id=%s", (transaction_id,)).fetchone()
+
     def utc(value):
         return value.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
-    line = ",".join((
-        row["id"], row["subscriber_token"], row["service"], utc(row["occurred_at"]), utc(row["arrival_at"]),
-        str(row["quantity"]), row["unit"], row["circle"], row["plan"], str(row["actual_paise"]), "synthetic-flow",
-    ))
+    line = ",".join(
+        (
+            row["id"],
+            row["subscriber_token"],
+            row["service"],
+            utc(row["occurred_at"]),
+            utc(row["arrival_at"]),
+            str(row["quantity"]),
+            row["unit"],
+            row["circle"],
+            row["plan"],
+            str(row["actual_paise"]),
+            "synthetic-flow",
+        )
+    )
     payload = (",".join(data.FIELDS) + "\n" + line + "\n").encode("ascii")
     filename = transaction_id.lower() + ".csv"
     (tmp_path / filename).write_bytes(payload)
@@ -88,8 +101,14 @@ with connect(os.environ['P9_DATABASE_URL'], row_factory=dict_row) as conn:
     print('checkpoint_uncommitted', flush=True)
     sys.stdin.readline()
 """
-    proc = subprocess.Popen([sys.executable, "-B", "-c", script], cwd=ROOT, env=worker_env(dsn),
-                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    proc = subprocess.Popen(
+        [sys.executable, "-B", "-c", script],
+        cwd=ROOT,
+        env=worker_env(dsn),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
     try:
         with selectors.DefaultSelector() as wait:
             wait.register(proc.stdout, selectors.EVENT_READ)
@@ -112,35 +131,66 @@ def test_stream_process_stop_replay_and_trace(monitoring, record_property):
     assert monitor.blocked(conn, "usage_stream")
     stop_in_flight(dsn)
     assert monitor.usage_metrics(conn)["stream_pending"] == 2
-    assert not conn.execute("SELECT 1 FROM assessment_runs WHERE batch_id=ANY(%s)", ([first_id, second_id],)).fetchall()
+    assert not conn.execute(
+        "SELECT 1 FROM assessment_runs WHERE batch_id=ANY(%s)", ([first_id, second_id],)
+    ).fetchall()
     start = monotonic()
-    job = subprocess.run([sys.executable, "-B", "-m", WORKER], cwd=ROOT, env=worker_env(dsn),
-                         capture_output=True, check=True, timeout=30)
+    job = subprocess.run(
+        [sys.executable, "-B", "-m", WORKER],
+        cwd=ROOT,
+        env=worker_env(dsn),
+        capture_output=True,
+        check=True,
+        timeout=30,
+    )
     elapsed_ms = round((monotonic() - start) * 1000, 2)
     record_property("catch_up_ms", elapsed_ms)
     assert json.loads(job.stdout) == {"completed": 2, "held": 0}
-    retry = subprocess.run([sys.executable, "-B", "-m", WORKER], cwd=ROOT, env=worker_env(dsn),
-                           capture_output=True, check=True, timeout=8)
+    retry = subprocess.run(
+        [sys.executable, "-B", "-m", WORKER],
+        cwd=ROOT,
+        env=worker_env(dsn),
+        capture_output=True,
+        check=True,
+        timeout=8,
+    )
     assert json.loads(retry.stdout) == {"completed": 0, "held": 0}
     stats = monitor.usage_metrics(conn)
-    assert stats["stream_pending"] == 0 and stats["stream_completed"] == 2 and stats["stream_max_wait_seconds"] >= 61
+    assert (
+        stats["stream_pending"] == 0
+        and stats["stream_completed"] == 2
+        and stats["stream_max_wait_seconds"] >= 61
+    )
     assert conn.execute("SELECT count(*) AS n FROM assessment_runs").fetchone()["n"] == 2
-    flows = conn.execute("""
+    flows = conn.execute(
+        """
         SELECT correlation,flow FROM operation_links WHERE flow=%s
-    """, (digest("flow/" + first_id)[:24],)).fetchall()
+    """,
+        (digest("flow/" + first_id)[:24],),
+    ).fetchall()
     correlations = {flow["correlation"] for flow in flows}
     assert arrival in correlations and len(correlations) == 2
-    stages = conn.execute("""
+    stages = conn.execute(
+        """
         SELECT e.action FROM audit_events e JOIN operation_links l USING(correlation)
         WHERE l.flow=%s
-    """, (digest("flow/INC-42")[:24],)).fetchall()
-    assert {"source.intake", "assessment.run", "alarm.correlate", "incident.associate"} <= {r["action"] for r in stages}
+    """,
+        (digest("flow/INC-42")[:24],),
+    ).fetchall()
+    assert {"source.intake", "assessment.run", "alarm.correlate", "incident.associate"} <= {
+        r["action"] for r in stages
+    }
     recovered_at = datetime.now(timezone.utc)
     with conn.transaction():
         for seconds in (0, 30, 60):
-            monitor.observe_usage(conn, PrivacyBoundary(), uuid4().hex, now=recovered_at + timedelta(seconds=seconds))
+            monitor.observe_usage(
+                conn, PrivacyBoundary(), uuid4().hex, now=recovered_at + timedelta(seconds=seconds)
+            )
     assert not monitor.blocked(conn, "usage_stream")
-    assert next(r for r in monitor.dependencies(conn) if r["component"] == "usage_stream")["last_state"] == "healthy"
+    assert (
+        next(r for r in monitor.dependencies(conn) if r["component"] == "usage_stream")["last_state"]
+        == "healthy"
+    )
     assert verify_audit(conn.execute("SELECT * FROM audit_events ORDER BY seq").fetchall())
     assert monitor.metrics(conn, [])["detection_samples"] == 2
 
@@ -174,11 +224,22 @@ def test_s5_http_trace_shared_across_intake_worker_ai_and_approval(monitoring, m
     monkeypatch.setenv("P9_LIVE_SMOKE", "0")
     app = create_app()
     accounts = json.loads((tmp_path / "accounts.json").read_text())
-    ops, ra, finance = [Trial(TestClient(app), user, accounts[user]) for user in ("operator", "analyst", "controller")]
+    ops, ra, finance = [
+        Trial(TestClient(app), user, accounts[user]) for user in ("operator", "analyst", "controller")
+    ]
     filename, checksum = usage_file(conn, tmp_path, "T011")
-    intake = expect(ops.send("/imports", {
-        "source": "usage", "object_ref": filename, "hash": checksum, "expected_rows": 1,
-    }), 202)
+    intake = expect(
+        ops.send(
+            "/imports",
+            {
+                "source": "usage",
+                "object_ref": filename,
+                "hash": checksum,
+                "expected_rows": 1,
+            },
+        ),
+        202,
+    )
     assert ops.get("/ops")["metrics"]["stream_pending"] == 1
     with conn.transaction():
         assert monitor.drain_one(conn)["batch_id"] == intake["id"]
@@ -191,8 +252,16 @@ def test_s5_http_trace_shared_across_intake_worker_ai_and_approval(monitoring, m
     s5 = ops.get("/ops")
     flow = digest("flow/INC-42")[:24]
     actions = {event["action"] for event in s5["audit"] if flow in event["flows"]}
-    assert {"source.intake", "assessment.run", "alarm.correlate", "incident.associate",
-            "copilot.explain", "adjustment.propose", "adjustment.approve", "adjustment.execute"} <= actions
+    assert {
+        "source.intake",
+        "assessment.run",
+        "alarm.correlate",
+        "incident.associate",
+        "copilot.explain",
+        "adjustment.propose",
+        "adjustment.approve",
+        "adjustment.execute",
+    } <= actions
     assert s5["metrics"]["stream_completed"] == 1 and s5["metrics"]["detection_samples"] == 1
     assert s5["metrics"]["copilot_samples"] == 1
     assert s5["metrics"]["ai_requests"] == 0
@@ -203,11 +272,18 @@ def test_ai_cost_and_http_denominators():
         {"endpoint": "embeddings", "input_tokens": None, "output_tokens": None, "total_tokens": 30},
         {"endpoint": "responses", "input_tokens": 100, "output_tokens": 20, "total_tokens": 120},
     ]
-    rates = {"P9_EMBED_USD_PER_MTOK": "0.02", "P9_LUNA_INPUT_USD_PER_MTOK": "3", "P9_LUNA_OUTPUT_USD_PER_MTOK": "10"}
+    rates = {
+        "P9_EMBED_USD_PER_MTOK": "0.02",
+        "P9_LUNA_INPUT_USD_PER_MTOK": "3",
+        "P9_LUNA_OUTPUT_USD_PER_MTOK": "10",
+    }
     metrics = monitor.ai_metrics(attempts, env=rates)
     assert metrics == {"ai_requests": 2, "ai_tokens": 150, "ai_cost_usd": 0.0005006, "ai_priced_attempts": 2}
     assert monitor.ai_metrics(attempts, env={})["ai_cost_usd"] is None
-    assert monitor.ai_metrics(attempts, env={**rates, "P9_LUNA_OUTPUT_USD_PER_MTOK": "inf"})["ai_cost_usd"] is None
+    assert (
+        monitor.ai_metrics(attempts, env={**rates, "P9_LUNA_OUTPUT_USD_PER_MTOK": "inf"})["ai_cost_usd"]
+        is None
+    )
     current = [
         {"status": 200, "duration_ms": 20, "route": "/explain"},
         {"status": 500, "duration_ms": 40, "route": "/explain"},
@@ -215,9 +291,15 @@ def test_ai_cost_and_http_denominators():
         {"status": 403, "duration_ms": 5, "route": "/ops"},
     ]
     assert monitor.http_metrics(current) == {
-        "requests": 4, "errors": 1, "server_error_rate_pct": 25.0, "p50_ms": 6, "p95_ms": 40,
-        "copilot_samples": 2, "copilot_p95_ms": 40,
+        "requests": 4,
+        "errors": 1,
+        "server_error_rate_pct": 25.0,
+        "p50_ms": 6,
+        "p95_ms": 40,
+        "copilot_samples": 2,
+        "copilot_p95_ms": 40,
     }
+
 
 def test_s5_incomplete_partner_statement_does_not_count_estimated_loss(monitoring):
     conn, _, _ = monitoring

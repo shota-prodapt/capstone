@@ -1,17 +1,20 @@
 """Local operations controls. No outbound notification service or paid probe."""
-from datetime import datetime, timezone, timedelta
-from decimal import Decimal, InvalidOperation
+
 import math
 import os
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from uuid import uuid4
 
 from . import data, revenue
 from .finance import wallet_projections
-from .security import RequestError, audit, verify_audit, digest
+from .security import RequestError, audit, digest, verify_audit
 
 # ID, failures to open, accountable role
 RULES = {
     "llm": ("OPS-LUNA", 3, "ops"),
+    "local_llm": ("OPS-LOCAL-LLM", 3, "ops"),
+    "local_embedding": ("OPS-LOCAL-EMBED", 3, "ops"),
     "vector_search": ("OPS-CHROMA", 1, "ops"),
     "usage_stream": ("OPS-USAGE", 1, "ops"),
     "balance_integrity": ("OPS-BALANCE", 1, "finance"),
@@ -22,15 +25,20 @@ COLUMNS = "id,component,severity,status,version,changed_at"
 
 def link(conn, correlation, *scopes):
     for scope in set(scopes) - {None}:
-        conn.execute("INSERT INTO operation_links VALUES (%s,%s) ON CONFLICT DO NOTHING",
-                     (correlation, digest("flow/" + scope)[:24]))
+        conn.execute(
+            "INSERT INTO operation_links VALUES (%s,%s) ON CONFLICT DO NOTHING",
+            (correlation, digest("flow/" + scope)[:24]),
+        )
 
 
 def deliver(conn, payload):
-    conn.execute("""
+    conn.execute(
+        """
         INSERT INTO alert_delivery(alert_id,version,state,recipient)
         VALUES (%(alert_id)s,%(version)s,%(state)s,%(recipient)s) ON CONFLICT DO NOTHING
-    """, payload)
+    """,
+        payload,
+    )
 
 
 def retry_notifications(conn, boundary, *, sender=None, initial=False):
@@ -45,7 +53,7 @@ def retry_notifications(conn, boundary, *, sender=None, initial=False):
         if item["alert_id"] in blocked:
             continue
         item["recipient"] = RULES[item.pop("component")][2]
-        for point in (("notification",) if initial else ("retry", "notification")):
+        for point in ("notification",) if initial else ("retry", "notification"):
             boundary.observe(point, item, allowed_fields=("alert_id", "version", "state", "recipient"))
         try:
             if sender:
@@ -59,8 +67,10 @@ def enqueue(conn, boundary, row):
     event = {"alert_id": row["id"], "version": row["version"], "state": row["status"]}
     boundary.observe("alert", event, allowed_fields=("alert_id", "version", "state"))
     boundary.observe("outbox", event, allowed_fields=("alert_id", "version", "state"))
-    conn.execute("INSERT INTO alert_outbox(alert_id,version,state) VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",
-                 (row["id"], row["version"], row["status"]))
+    conn.execute(
+        "INSERT INTO alert_outbox(alert_id,version,state) VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",
+        (row["id"], row["version"], row["status"]),
+    )
     retry_notifications(conn, boundary, initial=True)
 
 
@@ -72,24 +82,38 @@ def sample(conn, boundary, component, state, correlation=None, *, now=None):
     now = now or datetime.now(timezone.utc)
     correlation = correlation or uuid4().hex
     conn.execute("INSERT INTO dependency_health(component) VALUES (%s) ON CONFLICT DO NOTHING", (component,))
-    health = conn.execute("SELECT * FROM dependency_health WHERE component=%s FOR UPDATE", (component,)).fetchone()
-    conn.execute("UPDATE dependency_health SET last_state=%s,last_observed_at=%s WHERE component=%s",
-                 (state, now, component))
+    health = conn.execute(
+        "SELECT * FROM dependency_health WHERE component=%s FOR UPDATE", (component,)
+    ).fetchone()
+    conn.execute(
+        "UPDATE dependency_health SET last_state=%s,last_observed_at=%s WHERE component=%s",
+        (state, now, component),
+    )
     alert = conn.execute("SELECT * FROM service_alerts WHERE id=%s FOR UPDATE", (identity,)).fetchone()
     active = alert and alert["status"] != "RESOLVED"
     if state == "unavailable":
         failures = health["failures"] + 1
-        conn.execute("UPDATE dependency_health SET failures=%s,successes=0,checked_at=NULL WHERE component=%s",
-                     (failures, component))
+        conn.execute(
+            "UPDATE dependency_health SET failures=%s,successes=0,checked_at=NULL WHERE component=%s",
+            (failures, component),
+        )
         if failures < threshold and not active:
             return
-        row = conn.execute("""
+        row = conn.execute(
+            """
             INSERT INTO service_alerts(id,component,severity,status) VALUES (%s,%s,%s,'OPEN')
             ON CONFLICT (id) DO UPDATE SET occurrence_count=service_alerts.occurrence_count+1,
               status=CASE WHEN service_alerts.status='RESOLVED' THEN 'OPEN' ELSE service_alerts.status END,
               actor=CASE WHEN service_alerts.status='RESOLVED' THEN NULL ELSE service_alerts.actor END,
               version=service_alerts.version+%s,changed_at=now() RETURNING *
-        """, (identity, component, "P2" if owner == "ops" else "P1", int(not active or bool(health["successes"])))).fetchone()
+        """,
+            (
+                identity,
+                component,
+                "P2" if owner == "ops" else "P1",
+                int(not active or bool(health["successes"])),
+            ),
+        ).fetchone()
         if active:
             if row["version"] != alert["version"]:
                 enqueue(conn, boundary, row)
@@ -97,40 +121,56 @@ def sample(conn, boundary, component, state, correlation=None, *, now=None):
             return
     else:
         conn.execute("UPDATE dependency_health SET failures=0 WHERE component=%s", (component,))
-        if not active or health["successes"] >= 3 or (
-                health["checked_at"] and now - health["checked_at"] < timedelta(seconds=30)):
+        if (
+            not active
+            or health["successes"] >= 3
+            or (health["checked_at"] and now - health["checked_at"] < timedelta(seconds=30))
+        ):
             return
         count = health["successes"] + 1
-        conn.execute("UPDATE dependency_health SET successes=%s,checked_at=%s WHERE component=%s", (count, now, component))
+        conn.execute(
+            "UPDATE dependency_health SET successes=%s,checked_at=%s WHERE component=%s",
+            (count, now, component),
+        )
         audit(conn, "monitor", "alert.probe", identity, f"pass_{count}", correlation)
         if count < 3 or owner != "ops":
             return
-        row = conn.execute("""
+        row = conn.execute(
+            """
             UPDATE service_alerts SET status='RESOLVED',version=version+1,changed_at=now()
             WHERE id=%s RETURNING *
-        """, (identity,)).fetchone()
+        """,
+            (identity,),
+        ).fetchone()
     audit(conn, "monitor", "alert.transition", identity, row["status"], correlation)
     enqueue(conn, boundary, row)
 
 
 def blocked(conn, component):
-    return bool(conn.execute("SELECT 1 FROM service_alerts WHERE component=%s AND status<>'RESOLVED'",
-                             (component,)).fetchone())
+    return bool(
+        conn.execute(
+            "SELECT 1 FROM service_alerts WHERE component=%s AND status<>'RESOLVED'", (component,)
+        ).fetchone()
+    )
 
 
 def transition(conn, boundary, row, actor, resolve):
     if resolve:
         if row["severity"] != "P1" or row["status"] != "ACK" or row["actor"] == actor:
             raise RequestError(409, "review_required")
-        if not conn.execute("SELECT 1 FROM dependency_health WHERE component=%s AND successes=3",
-                            (row["component"],)).fetchone():
+        if not conn.execute(
+            "SELECT 1 FROM dependency_health WHERE component=%s AND successes=3", (row["component"],)
+        ).fetchone():
             raise RequestError(409, "recovery_checks_required")
     elif row["status"] != "OPEN":
         raise RequestError(409, "invalid_transition")
-    revised = conn.execute(f"""
+    revised = conn.execute(
+        f"""
         UPDATE service_alerts SET status=%s, version=version+1,actor=%s,changed_at=now() WHERE id=%s
         RETURNING {COLUMNS}
-    """, ("RESOLVED" if resolve else "ACK", actor, row["id"])).fetchone()
+    """,
+        ("RESOLVED" if resolve else "ACK", actor, row["id"]),
+    ).fetchone()
     enqueue(conn, boundary, revised)
     return revised
 
@@ -152,18 +192,23 @@ def balances_ok(conn):
         return False
     for incident in conn.execute("SELECT id FROM incidents").fetchall():
         rows = revenue.assessment(conn, incident["id"])
-        if not rows or any(r["balance_paise"] is None or r["balance_paise"] != r["simulator_balance_paise"] for r in rows):
+        if not rows or any(
+            r["balance_paise"] is None or r["balance_paise"] != r["simulator_balance_paise"] for r in rows
+        ):
             return False
     return True
 
 
 def enqueue_usage(conn, batch_id, correlation):
     """Register one durable job for each valid usage file receipt."""
-    conn.execute("""
+    conn.execute(
+        """
         INSERT INTO usage_stream_jobs(batch_id,origin_correlation)
         SELECT id,%s FROM source_batches WHERE id=%s AND source='usage'
         ON CONFLICT DO NOTHING
-    """, (correlation, batch_id))
+    """,
+        (correlation, batch_id),
+    )
 
 
 def complete_usage(conn, batch_id, result, correlation):
@@ -172,20 +217,33 @@ def complete_usage(conn, batch_id, result, correlation):
     incident_ids = sorted(results)
     if result["status"] == "completed":
         for scope in incident_ids:
-            inserted = conn.execute("""
+            inserted = conn.execute(
+                """
                 INSERT INTO usage_detection_events(batch_id,incident_id,correlation,detected_at)
                 SELECT batch_id,%s,%s,evaluated_at FROM assessment_runs WHERE batch_id=%s AND rule_version=%s
                 ON CONFLICT DO NOTHING RETURNING incident_id
-            """, (scope, correlation, batch_id, result["rule_version"])).fetchone()
+            """,
+                (scope, correlation, batch_id, result["rule_version"]),
+            ).fetchone()
             if inserted:
                 linked_alarms = results[scope].get("alarm_count", 0)
-                audit(conn, "usage_assessment", "alarm.correlate", scope, "linked" if linked_alarms else "none", correlation)
+                audit(
+                    conn,
+                    "usage_assessment",
+                    "alarm.correlate",
+                    scope,
+                    "linked" if linked_alarms else "none",
+                    correlation,
+                )
                 audit(conn, "usage_assessment", "incident.associate", scope, "verified", correlation)
-    updated = conn.execute("""
+    updated = conn.execute(
+        """
         UPDATE usage_stream_jobs SET state=%s,finished_at=clock_timestamp(),worker_correlation=%s
         WHERE batch_id=%s AND state='queued'
         RETURNING origin_correlation
-    """, (result["status"], correlation, batch_id)).fetchone()
+    """,
+        (result["status"], correlation, batch_id),
+    ).fetchone()
     if updated:
         link(conn, updated["origin_correlation"], batch_id, *incident_ids)
     link(conn, correlation, batch_id, *incident_ids)
@@ -211,7 +269,8 @@ def drain_one(conn, correlation=None):
 
 def usage_metrics(conn, now=None):
     now = now or datetime.now(timezone.utc)
-    return conn.execute("""
+    return conn.execute(
+        """
         SELECT count(*) FILTER (WHERE state='queued') AS stream_pending,
                count(*) FILTER (WHERE state='completed') AS stream_completed,
                count(*) FILTER (WHERE state='held') AS stream_held,
@@ -220,7 +279,9 @@ def usage_metrics(conn, now=None):
                max(extract(epoch FROM (finished_at-enqueued_at)))
                       FILTER (WHERE state='completed')::float AS stream_max_wait_seconds
         FROM usage_stream_jobs
-    """, (now,)).fetchone()
+    """,
+        (now,),
+    ).fetchone()
 
 
 def observe_usage(conn, boundary, correlation, *, now=None):
@@ -235,8 +296,11 @@ def dependencies(conn):
     rows = conn.execute("SELECT component,last_state,last_observed_at FROM dependency_health").fetchall()
     observed = {row["component"]: row for row in rows}
     return [
-        {"component": component, "last_state": observed.get(component, {}).get("last_state") or "unobserved",
-         "last_observed_at": observed.get(component, {}).get("last_observed_at")}
+        {
+            "component": component,
+            "last_state": observed.get(component, {}).get("last_state") or "unobserved",
+            "last_observed_at": observed.get(component, {}).get("last_observed_at"),
+        }
         for component in RULES
     ]
 
@@ -266,15 +330,23 @@ def ai_metrics(attempts, *, env=None):
                 continue
             estimate += embeddings * tokens
         elif item["endpoint"] == "responses":
-            if luna_in is None or luna_out is None or item["input_tokens"] is None or item["output_tokens"] is None:
+            if (
+                luna_in is None
+                or luna_out is None
+                or item["input_tokens"] is None
+                or item["output_tokens"] is None
+            ):
                 continue
             estimate += luna_in * item["input_tokens"] + luna_out * item["output_tokens"]
         else:
             continue
         priced += 1
-    return {"ai_requests": len(attempts), "ai_tokens": sum(row["total_tokens"] or 0 for row in attempts),
-            "ai_cost_usd": float(estimate / 1_000_000) if priced == len(attempts) else None,
-            "ai_priced_attempts": priced}
+    return {
+        "ai_requests": len(attempts),
+        "ai_tokens": sum(row["total_tokens"] or 0 for row in attempts),
+        "ai_cost_usd": float(estimate / 1_000_000) if priced == len(attempts) else None,
+        "ai_priced_attempts": priced,
+    }
 
 
 def http_metrics(current):
@@ -289,10 +361,10 @@ def http_metrics(current):
         "requests": len(current),
         "errors": errors,
         "server_error_rate_pct": round(100 * errors / len(current), 2) if current else None,
-        "p50_ms": percentile(all_times, .5),
-        "p95_ms": percentile(all_times, .95),
+        "p50_ms": percentile(all_times, 0.5),
+        "p95_ms": percentile(all_times, 0.95),
         "copilot_samples": len(explain_times),
-        "copilot_p95_ms": percentile(explain_times, .95),
+        "copilot_p95_ms": percentile(explain_times, 0.95),
     }
 
 
@@ -334,5 +406,7 @@ def metrics(conn, attempts):
         "recovered_revenue_paise": recovered,
         "open_incidents": len(in_progress),
         **conn.execute("SELECT complaint_count FROM ops_complaint_totals").fetchone(),
-        **detection, **usage_metrics(conn), **ai_metrics(attempts),
+        **detection,
+        **usage_metrics(conn),
+        **ai_metrics(attempts),
     }

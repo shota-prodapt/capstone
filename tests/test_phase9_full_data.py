@@ -1,4 +1,5 @@
 """Independent Phase 9 assertions on the additional synthetic control lanes."""
+
 import os
 from uuid import uuid4
 
@@ -34,8 +35,12 @@ def test_partner_variance_has_final_independent_matching_controls(scratch):
     assert outcome["leakage_subscribers"] == 2
     expected = {row["result"]: row for row in outcome["comparison_controls"]}
     assert expected["partner_gap"] == {
-        "lane":"partner_settlement", "result":"partner_gap", "observations":2,
-        "due_paise":12000, "observed_paise":0, "evidence_ids":["PS-45-01","PS-45-02"],
+        "lane": "partner_settlement",
+        "result": "partner_gap",
+        "observations": 2,
+        "due_paise": 12000,
+        "observed_paise": 0,
+        "evidence_ids": ["PS-45-01", "PS-45-02"],
     }
     assert expected["settled"]["observed_paise"] == 6000
     assert not any("PS-45-PENDING" in row["evidence_ids"] for row in expected.values())
@@ -48,7 +53,7 @@ def test_partner_variance_has_final_independent_matching_controls(scratch):
 def test_campaign_compares_eligible_and_paid_before_suggesting_root_cause(scratch):
     outcome = data.assess_incident(scratch, "INC-46")
     assert outcome["leakage_paise"] == 15000
-    grouped = {row["result"]:row for row in outcome["comparison_controls"]}
+    grouped = {row["result"]: row for row in outcome["comparison_controls"]}
     assert grouped["eligible_free"]["due_paise"] == grouped["eligible_free"]["observed_paise"] == 0
     assert grouped["standard_paid"]["observations"] == 2
     assert grouped["standard_paid"]["observed_paise"] == 10000
@@ -63,9 +68,14 @@ def test_campaign_compares_eligible_and_paid_before_suggesting_root_cause(scratc
 
 def test_verified_public_aggregates_and_all_fee_documents_are_linked(scratch):
     profiles = read_aggregates()
-    assert {k: v["status"] for k,v in profiles.items()} == dict.fromkeys(("milan","bitext","ibm"),"verified")
-    assert scratch.execute("""
+    assert {k: v["status"] for k, v in profiles.items()} == dict.fromkeys(
+        ("milan", "bitext", "ibm"), "verified"
+    )
+    assert (
+        scratch.execute("""
         SELECT count(*) AS n FROM tariff_documents d WHERE EXISTS (
             SELECT 1 FROM tariffs t WHERE t.plan=d.plan AND t.approved_version=d.version AND t.source_ref=d.id
         )
-        """).fetchone()["n"] == 30
+        """).fetchone()["n"]
+        == 30
+    )

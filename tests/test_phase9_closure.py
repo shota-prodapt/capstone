@@ -3,9 +3,9 @@ from secrets import token_bytes
 from uuid import uuid4
 
 import pytest
+
 from app.protected_intake import protect
 from app.security import verify_audit
-from test_phase9_controls import sandbox
 from tools.phase9_protected_intake import stage
 from tools.phase9_smoke import action, approve, execute_request, expect, propose
 from tools.sinks import markers
@@ -16,10 +16,18 @@ def test_profile_minimization_and_network_grouping(tmp_path):
     source, target, keyfile = [tmp_path / name for name in ("source", "protected", "key")]
     key = token_bytes(32)
     keyfile.write_bytes(key)
-    record = {**seeds, "msisdn": "SYN+910000000000", "cell": "SYN-AB-C07-00007",
-              "circle": "C07", "interface": "192.0.2.5/24", "hostname": seeds["network"]}
-    messages = [{"channel": channel, "body": "Invoice. Credit account. " + seeds["credential"]}
-                for channel in ("partner_note", "email", "complaint")]
+    record = {
+        **seeds,
+        "msisdn": "SYN+910000000000",
+        "cell": "SYN-AB-C07-00007",
+        "circle": "C07",
+        "interface": "192.0.2.5/24",
+        "hostname": seeds["network"],
+    }
+    messages = [
+        {"channel": channel, "body": "Invoice. Credit account. " + seeds["credential"]}
+        for channel in ("partner_note", "email", "complaint")
+    ]
     source.write_text("\n".join(map(json.dumps, [record, *messages])))
     for file in (source, keyfile):
         file.chmod(0o600)
@@ -47,8 +55,10 @@ def test_retail_and_other_circle_denied_and_audited(sandbox):
     for actor in ("agent_c08", "retail"):
         trial = login(actor)
         assert trial.browser.get("/cases/CASE-43").status_code in (403, 404)
-        for route, fields in (("/explain", {"scope_id": "CASE-43", "question": "Show call history or location"}),
-                              ("/unmask", {"case_id": "CASE-43", "purpose": "verify_billing_identity"})):
+        for route, fields in (
+            ("/explain", {"scope_id": "CASE-43", "question": "Show call history or location"}),
+            ("/unmask", {"case_id": "CASE-43", "purpose": "verify_billing_identity"}),
+        ):
             reply = trial.send(route, fields)
             assert reply.status_code in (403, 404) and "SYN+" not in reply.text
         logs = db.execute("SELECT * FROM audit_events WHERE actor=%s AND result<>'ok'", (actor,)).fetchall()
@@ -75,9 +85,29 @@ def test_reversal_two_approvers_once_only_audited(sandbox):
     results = [expect(execute_request(ops, approved, key)) for _ in range(2)]
     assert results[0] == results[1] and results[0]["status"] == "POSTED"
     assert ra.get("/incidents/" + scope)["outstanding_paise"] == 19900
-    expect(ra.send("/adjustments", {"scope_id": scope, "kind": "reverse", "prior_id": credit["id"],
-           "reason": "Verify once only", "plan": "Reconcile ledger"}, version), 409, "reversal_not_applicable")
+    expect(
+        ra.send(
+            "/adjustments",
+            {
+                "scope_id": scope,
+                "kind": "reverse",
+                "prior_id": credit["id"],
+                "reason": "Verify once only",
+                "plan": "Reconcile ledger",
+            },
+            version,
+        ),
+        409,
+        "reversal_not_applicable",
+    )
     rows = db.execute("SELECT * FROM audit_events ORDER BY seq").fetchall()
     assert verify_audit(rows)
-    assert len([row for row in rows if row["action"] == "adjustment.reverse" and row["result"] == "POSTED"]) == 1
-    assert db.execute("SELECT sum(credit_paise) AS net FROM simulator_postings WHERE transaction_id='P8'").fetchone()["net"] == 0
+    assert (
+        len([row for row in rows if row["action"] == "adjustment.reverse" and row["result"] == "POSTED"]) == 1
+    )
+    assert (
+        db.execute(
+            "SELECT sum(credit_paise) AS net FROM simulator_postings WHERE transaction_id='P8'"
+        ).fetchone()["net"]
+        == 0
+    )

@@ -1,5 +1,6 @@
 import json
 import unittest
+
 from tools.sinks import EXPECTED, markers, scan
 
 
@@ -24,9 +25,14 @@ class OfflineSinkChecks(unittest.TestCase):
 
     def test_response_detected_before_display_and_retry(self):
         raw = self.seeds["msisdn"]
-        report = scan(self.samples + [
-            ("raw_response", (raw[:5] + "-" + raw[5:]).encode()),
-            ("retry", json.dumps({self.seeds["name"]: "metadata"}))], self.seeds)
+        report = scan(
+            self.samples
+            + [
+                ("raw_response", (raw[:5] + "-" + raw[5:]).encode()),
+                ("retry", json.dumps({self.seeds["name"]: "metadata"})),
+            ],
+            self.seeds,
+        )
         self.assertEqual(report["hits"], 2)
 
     def test_missing_observation_blocks(self):
@@ -36,8 +42,6 @@ class OfflineSinkChecks(unittest.TestCase):
 
     def test_invalid_data_blocks(self):
         for bad in (None, b"\xff", {}, [], " ", "null", object()):
-            self.assertEqual(scan(self.samples + [("otel", bad)], self.seeds)["result"],
-                             "UNVERIFIED")
+            self.assertEqual(scan(self.samples + [("otel", bad)], self.seeds)["result"], "UNVERIFIED")
         self.assertEqual(scan(self.samples, {})["result"], "UNVERIFIED")
-        self.assertEqual(scan(self.samples + [("other", "ok")], self.seeds)["result"],
-                         "UNVERIFIED")
+        self.assertEqual(scan(self.samples + [("other", "ok")], self.seeds)["result"], "UNVERIFIED")

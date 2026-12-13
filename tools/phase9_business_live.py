@@ -1,8 +1,8 @@
 """Capture two ordinary app explanations in a dedicated, explicitly live-enabled demo."""
 
 import argparse
-from contextlib import ExitStack
 import json
+from contextlib import ExitStack
 from pathlib import Path
 
 import httpx
@@ -15,9 +15,11 @@ from tools.phase9_smoke import Trial
 def capture(url, accounts):
     results = {}
     with ExitStack() as stack:
+
         def session(name):
-            client = stack.enter_context(httpx.Client(base_url=url, timeout=16, trust_env=False,
-                                                      follow_redirects=False))
+            client = stack.enter_context(
+                httpx.Client(base_url=url, timeout=16, trust_env=False, follow_redirects=False)
+            )
             return Trial(client, name, accounts[name])
 
         actors = {name: session(name) for name in ("agent", "analyst", "operator")}
@@ -30,7 +32,9 @@ def capture(url, accounts):
                 reply = actors[role].send("/explain", {"scope_id": scope, "question": question})
                 body = reply.json()
                 results[scenario] = {
-                    "http": reply.status_code, "status": body.get("status"), "mode": body.get("mode"),
+                    "http": reply.status_code,
+                    "status": body.get("status"),
+                    "mode": body.get("mode"),
                     "llm_verification": body.get("llm_verification"),
                     "llm_health": body.get("dependencies", {}).get("llm"),
                     "references": [row["id"] for row in body.get("citations", [])],
@@ -42,13 +46,23 @@ def capture(url, accounts):
         after = actors["operator"].get("/ops")["metrics"]
     new_attempts = after["ai_requests"] - before["ai_requests"]
     expected_refs = {"Q2": {"D199.p3", "P8"}, "Q3": {"C07.change", "R200.p2", "T011"}}
-    verified = all(result.get("http") == 200 and result.get("status") == "answer"
-                   and result.get("mode") == "luna_grounded" and result.get("llm_verification") == "verified"
-                   and set(result["references"]) == expected_refs[case] for case, result in results.items())
-    return {"cases": results, "new_application_attempts": new_attempts,
-            "additional_tokens": after["ai_tokens"] - before["ai_tokens"],
-            "request_cap": 2, "valid": bool(verified and new_attempts == 2),
-            "independent_evaluation": "pending", "transport_retries": 0}
+    verified = all(
+        result.get("http") == 200
+        and result.get("status") == "answer"
+        and result.get("mode") == "luna_grounded"
+        and result.get("llm_verification") == "verified"
+        and set(result["references"]) == expected_refs[case]
+        for case, result in results.items()
+    )
+    return {
+        "cases": results,
+        "new_application_attempts": new_attempts,
+        "additional_tokens": after["ai_tokens"] - before["ai_tokens"],
+        "request_cap": 2,
+        "valid": bool(verified and new_attempts == 2),
+        "independent_evaluation": "pending",
+        "transport_retries": 0,
+    }
 
 
 def main():
@@ -64,8 +78,12 @@ def main():
             try:
                 result = capture(args.url, json.loads(args.accounts.read_text()))
             except (OSError, ValueError, KeyError, AssertionError, httpx.HTTPError) as exc:
-                result = {"valid": False, "status": "app_probe_failed", "failure_type": type(exc).__name__,
-                          "transport_retries": 0}
+                result = {
+                    "valid": False,
+                    "status": "app_probe_failed",
+                    "failure_type": type(exc).__name__,
+                    "transport_retries": 0,
+                }
             formatted = json.dumps(result, indent=2) + "\n"
             handle.write(formatted)
         print(formatted, end="")

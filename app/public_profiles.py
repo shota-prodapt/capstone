@@ -1,10 +1,10 @@
 """Apply publisher aggregate distributions to generated records only."""
-from datetime import datetime, time, timezone
-from pathlib import Path
+
 import json
 import random
+from datetime import datetime, time, timezone
+from pathlib import Path
 from zoneinfo import ZoneInfo
-
 
 AGGREGATES = Path(__file__).with_name("public_aggregate_profile.json")
 SEED = 42
@@ -30,13 +30,16 @@ def read_aggregates():
     sources = payload["sources"]
     if set(sources) != {"ibm", "bitext", "milan"}:
         raise ValueError("unexpected_profile_sources")
-    customer_counts = _counts(sources["ibm"]["contract_access_counts"],
-                              {f"{a}|{b}" for a in CONTRACTS for b in ACCESS})
+    customer_counts = _counts(
+        sources["ibm"]["contract_access_counts"], {f"{a}|{b}" for a in CONTRACTS for b in ACCESS}
+    )
     complaint_counts = _counts(sources["bitext"]["intent_counts"], INTENTS)
-    if (sources["ibm"]["status"] != "verified"
-            or sum(customer_counts.values()) != sources["ibm"]["rows"]
-            or sources["bitext"]["status"] != "verified"
-            or sum(complaint_counts.values()) != sources["bitext"]["eligible_intent_rows"]):
+    if (
+        sources["ibm"]["status"] != "verified"
+        or sum(customer_counts.values()) != sources["ibm"]["rows"]
+        or sources["bitext"]["status"] != "verified"
+        or sum(complaint_counts.values()) != sources["bitext"]["eligible_intent_rows"]
+    ):
         raise ValueError("inconsistent_public_profile_provenance")
     if sources["milan"]["status"] not in {"verified", "blocked_required_guestbook"}:
         raise ValueError("unknown_milan_provenance")
@@ -51,18 +54,27 @@ def _samples(rng, counts, count):
 def _traffic_rows(milan):
     if milan["status"] != "verified":
         return
-    counts = _counts(milan["activity_weights"],
-                     {f"{day}|{area:02}|{hour:02}"
-                      for day in ("weekday", "weekend") for area in range(1, 13) for hour in range(24)})
+    counts = _counts(
+        milan["activity_weights"],
+        {
+            f"{day}|{area:02}|{hour:02}"
+            for day in ("weekday", "weekend")
+            for area in range(1, 13)
+            for hour in range(24)
+        },
+    )
     rng = random.Random(SEED + 2)
     dates = [datetime(2026, 12, i).date() for i in range(2, 30)]
-    days = {day_type: [d for d in dates if (d.weekday()<5) == (day_type == "weekday")]
-            for day_type in ("weekday", "weekend")}
+    days = {
+        day_type: [d for d in dates if (d.weekday() < 5) == (day_type == "weekday")]
+        for day_type in ("weekday", "weekend")
+    }
     subscribers = {area: [i for i in range(110, 7001) if i % 12 + 1 == area] for area in range(1, 13)}
     for index, item in enumerate(_samples(rng, counts, 49_891), 1):
         day_type, region, hour = item.split("|")
-        local = datetime.combine(rng.choice(days[day_type]), time(int(hour),rng.randrange(60)),
-                                 ZoneInfo("Asia/Kolkata"))
+        local = datetime.combine(
+            rng.choice(days[day_type]), time(int(hour), rng.randrange(60)), ZoneInfo("Asia/Kolkata")
+        )
         yield (index, rng.choice(subscribers[int(region)]), local.astimezone(timezone.utc))
 
 

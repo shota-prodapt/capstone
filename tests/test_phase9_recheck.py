@@ -1,8 +1,7 @@
 """Recovery checks require real server verdicts and independent review."""
 
-from datetime import datetime, timedelta, timezone
 import os
-from pathlib import Path
+from datetime import datetime, timedelta, timezone
 
 import psycopg
 import pytest
@@ -11,10 +10,8 @@ from psycopg.rows import dict_row
 
 from app import monitor
 from app.privacy import PrivacyBoundary
-from test_phase9_controls import sandbox
 from tools.phase9_privacy_recheck import _approved_native_dsn, probe_suite, recheck
 from tools.phase9_smoke import expect
-
 
 SCOPE = {"scope_id": "INC-42", "question": "What tariff applies to INC-42?"}
 NOTE = {"reason": "Independent synthetic privacy review"}
@@ -40,7 +37,9 @@ def test_privacy_p1_ack_spacing_failure_reset_and_separate_security_resolve(sand
     current = datetime.now(timezone.utc)
 
     def connect():
-        return psycopg.connect(make_conninfo(os.environ["P9_TEST_DATABASE_URL"], options=db.info.options), row_factory=dict_row)
+        return psycopg.connect(
+            make_conninfo(os.environ["P9_TEST_DATABASE_URL"], options=db.info.options), row_factory=dict_row
+        )
 
     def good_suite():
         return {"fixture": "passed"}
@@ -53,9 +52,7 @@ def test_privacy_p1_ack_spacing_failure_reset_and_separate_security_resolve(sand
 
     assert check(0)["successes"] == 1
     assert not check(29)["applied"]
-    assert check(30, failed_suite) == {
-        "verdict": "failed", "applied": True, "successes": 0, "checks": None
-    }
+    assert check(30, failed_suite) == {"verdict": "failed", "applied": True, "successes": 0, "checks": None}
     assert check(31)["successes"] == 1
     assert check(61)["successes"] == 2
     assert check(91)["successes"] == 3
@@ -76,7 +73,9 @@ def test_concurrent_alert_change_discards_pass(sandbox):
     alert = ops.get("/ops")["alerts"][0]
 
     def connect():
-        return psycopg.connect(make_conninfo(os.environ["P9_TEST_DATABASE_URL"], options=db.info.options), row_factory=dict_row)
+        return psycopg.connect(
+            make_conninfo(os.environ["P9_TEST_DATABASE_URL"], options=db.info.options), row_factory=dict_row
+        )
 
     def passing_while_ack_changes_target():
         expect(ops.send(ROUTE + "/ack", NOTE, alert["version"]))

@@ -96,10 +96,13 @@ INSERT INTO campaign_usage_facts VALUES
 
 def comparison(conn, incident_id):
     """Return only aggregate, typed facts and non-subscriber reference IDs."""
-    return conn.execute("""
+    return conn.execute(
+        """
         SELECT lane,result,count(*) AS observations,sum(due_paise)::bigint AS due_paise,
                sum(observed_paise)::bigint AS observed_paise,
                array_agg(reference ORDER BY reference) AS evidence_ids
         FROM additional_control_results WHERE incident_id=%s
         GROUP BY lane,result ORDER BY lane,result
-        """, (incident_id,)).fetchall()
+        """,
+        (incident_id,),
+    ).fetchall()

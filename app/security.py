@@ -1,4 +1,5 @@
 """Local account authentication, scoped sessions and append-only auditing."""
+
 import hashlib
 import hmac
 import json
@@ -17,7 +18,9 @@ STAFF = {
     "agent_c08": ("care", "C08"),
 }
 SAFE_ID = re.compile(r"[a-zA-Z0-9:_-]{1,80}\Z")
-SENSITIVE = re.compile(r"(?i)(?:\b(?:sk-[a-z0-9_-]{8,}|TESTACC\w+|TESTKYC\w+|TestName\w+|TestStreet\w+|TESTCELL\w+|fake-only-[a-z0-9_-]+)\b|(?<![A-Za-z])\d{10,}|\b[^\s@]+@[^\s@]+\.\w+)")
+SENSITIVE = re.compile(
+    r"(?i)(?:\b(?:sk-[a-z0-9_-]{8,}|TESTACC\w+|TESTKYC\w+|TestName\w+|TestStreet\w+|TESTCELL\w+|fake-only-[a-z0-9_-]+)\b|(?<![A-Za-z])\d{10,}|\b[^\s@]+@[^\s@]+\.\w+)"
+)
 ROUNDS = 320_000
 
 
@@ -54,11 +57,15 @@ def session_user(conn, token, lock=False):
     if not token or len(token) > 100:
         raise RequestError(401, "session_required")
     suffix = " FOR SHARE OF f,s" if lock else ""
-    user = conn.execute("""
+    user = conn.execute(
+        """
         SELECT f.username,f.role,f.circle,f.generation,s.csrf
         FROM sessions s JOIN staff f USING(username)
         WHERE s.digest=%s AND f.active AND f.generation=s.generation AND s.expires_at>now()
-    """ + suffix, (digest(token),)).fetchone()
+    """
+        + suffix,
+        (digest(token),),
+    ).fetchone()
     if not user:
         raise RequestError(401, "session_required")
     return user
@@ -88,10 +95,13 @@ def audit(conn, actor, action, target, result, correlation):
     timestamp = datetime.now(timezone.utc)
     fields = (actor, action, target, result, correlation, timestamp, previous)
     hashed = fingerprint([*fields[:5], timestamp.isoformat(), previous])
-    conn.execute("""
+    conn.execute(
+        """
         INSERT INTO audit_events(actor,action,target,result,correlation,recorded_at,previous,digest)
         VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
-    """, (*fields, hashed))
+    """,
+        (*fields, hashed),
+    )
 
 
 def verify_audit(rows):

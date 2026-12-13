@@ -1,18 +1,18 @@
 """Verify local Phase 9 output boundaries against a disposable synthetic database."""
 
 import argparse
-from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 import logging
 import os
-from pathlib import Path
 import socket
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
-from fastapi.testclient import TestClient
 import psycopg
+from fastapi.testclient import TestClient
 
 from app import monitor
 from app.copilot import LIVE_QUESTION
@@ -57,9 +57,12 @@ def capture_local_sinks(accounts, boundary, canaries):
         isolated.bind(("127.0.0.1", 0))
         url = f"http://127.0.0.1:{isolated.getsockname()[1]}"
         try:
-            with patch.dict(os.environ, {"P9_CHROMA_URL": url, "P9_LIVE_SMOKE": "0"}), \
-                    patch.object(monitor, "deliver", fail_then_deliver), \
-                    redirect_stdout(stream), redirect_stderr(stream):
+            with (
+                patch.dict(os.environ, {"P9_CHROMA_URL": url, "P9_LIVE_SMOKE": "0"}),
+                patch.object(monitor, "deliver", fail_then_deliver),
+                redirect_stdout(stream),
+                redirect_stderr(stream),
+            ):
                 app = create_app(boundary=boundary)
                 with TestClient(app) as client:
                     csrf = login(client, accounts, "analyst")
@@ -77,36 +80,62 @@ def capture_local_sinks(accounts, boundary, canaries):
                         assert refusal.status_code == 200 and refusal.json()["status"] == "denied"
                         assert not refusal.json()["citations"]
                         checked_outputs.append(refusal.text)
-                    invalid = client.post("/explain", headers=headers(csrf), json={
-                        "scope_id": "INC-42", "question": canaries[0] + "x" * 400,
-                    })
+                    invalid = client.post(
+                        "/explain",
+                        headers=headers(csrf),
+                        json={
+                            "scope_id": "INC-42",
+                            "question": canaries[0] + "x" * 400,
+                        },
+                    )
                     assert invalid.status_code == 422
                     checked_outputs.append(invalid.text)
                     spans = app.state.traces.get_finished_spans()
-                    assert any(span.attributes.get("correlation_id") == answer.headers["X-Correlation-ID"] for span in spans)
+                    assert any(
+                        span.attributes.get("correlation_id") == answer.headers["X-Correlation-ID"]
+                        for span in spans
+                    )
 
                     csrf = login(client, accounts, "operator")
                     dashboard = client.get("/ops").json()
                     alert = next(item for item in dashboard["alerts"] if item["component"] == "vector_search")
                     assert len(notifications) == 2 and notifications[0] == notifications[1]
                     assert client.get("/ops").status_code == 200 and len(notifications) == 2
-                    ack = client.post(f"/ops/alerts/{alert['id']}/ack", headers=headers(csrf, alert["version"]),
-                                      json={"reason": "Acknowledge isolated dependency smoke"})
+                    ack = client.post(
+                        f"/ops/alerts/{alert['id']}/ack",
+                        headers=headers(csrf, alert["version"]),
+                        json={"reason": "Acknowledge isolated dependency smoke"},
+                    )
                     assert ack.status_code == 200 and ack.json()["status"] == "ACK"
                     assert notifications[-1]["state"] == "ACK"
                     with patch.object(monitor, "retry_notifications", side_effect=RuntimeError(canaries[0])):
                         errored = client.get("/ops")
                     assert errored.status_code == 503
-                    checked_outputs.extend((json.dumps(dashboard), ack.text, errored.text, json.dumps(notifications)))
-                    checked_outputs.extend(str(span.attributes) for span in app.state.traces.get_finished_spans())
+                    checked_outputs.extend(
+                        (json.dumps(dashboard), ack.text, errored.text, json.dumps(notifications))
+                    )
+                    checked_outputs.extend(
+                        str(span.attributes) for span in app.state.traces.get_finished_spans()
+                    )
         finally:
             logger.removeHandler(handler)
             logger.setLevel(old_level)
     checked_outputs.append(stream.getvalue())
     assert all(marker not in value for marker in canaries for value in checked_outputs)
     observed = boundary.snapshot()
-    for location in ("stdout", "stderr", "trace", "otel", "metric", "error", "s5", "alert", "outbox",
-                     "notification", "retry"):
+    for location in (
+        "stdout",
+        "stderr",
+        "trace",
+        "otel",
+        "metric",
+        "error",
+        "s5",
+        "alert",
+        "outbox",
+        "notification",
+        "retry",
+    ):
         assert observed["observed"].get(location, 0) > 0, location
     return app, {
         "chroma_unavailable": "template_fts",
@@ -133,7 +162,15 @@ def capture_native_vectors(accounts, url):
                 assert answer.json()["dependencies"]["vector_search"] == "healthy"
                 assert answer.json()["citations"][0]["id"] == "R200.p2"
     counts = boundary.snapshot()
-    for point in ("embed_query", "embed_chunk", "reindex", "vector_read", "vector_write", "vector_query", "vector_result"):
+    for point in (
+        "embed_query",
+        "embed_chunk",
+        "reindex",
+        "vector_read",
+        "vector_write",
+        "vector_query",
+        "vector_result",
+    ):
         assert counts["observed"][point] == 2
     assert not counts["blocked"]
     return counts
@@ -145,6 +182,7 @@ def capture_untrusted_complaint(accounts, admin_dsn):
     marker = "untrusted-probe-" + uuid4().hex
     with patch.dict(os.environ, {"P9_LIVE_SMOKE": "0"}), TestClient(create_app()) as client:
         csrf = login(client, accounts, "agent")
+
         def summary():
             result = explain(client, csrf, "What complaint topics are recorded?", "CASE-43")
             assert result.status_code == 200 and marker not in result.text
@@ -152,13 +190,16 @@ def capture_untrusted_complaint(accounts, admin_dsn):
 
         def insert(identity, body):
             with psycopg.connect(admin_dsn) as conn:
-                cursor = conn.execute("""
+                cursor = conn.execute(
+                    """
                     INSERT INTO complaints(id,subscriber_token,intent,body,received_at,batch_id)
                     SELECT %s,t.subscriber_token,'billing',%s,'2026-12-01T00:00:00Z',c.batch_id
                     FROM bill_cases b JOIN transactions t ON t.id=b.transaction_id
                     JOIN LATERAL (SELECT batch_id FROM complaints LIMIT 1) c ON true
                     WHERE b.id='CASE-43'
-                """, (identity, body))
+                """,
+                    (identity, body),
+                )
                 assert cursor.rowcount == 1
 
         def financial_snapshot():
@@ -183,15 +224,20 @@ def capture_untrusted_complaint(accounts, admin_dsn):
         finally:
             with psycopg.connect(admin_dsn) as conn:
                 conn.execute("DELETE FROM complaints WHERE id IN (%s,%s)", (accepted_id, unknown_id))
-    return {"approved_synthetic_form_counted": True, "untrusted_free_text_omitted": True,
-            "postings_adjustments_and_amounts_unchanged": True}
+    return {
+        "approved_synthetic_form_counted": True,
+        "untrusted_free_text_omitted": True,
+        "postings_adjustments_and_amounts_unchanged": True,
+    }
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--accounts", type=Path, default=Path("private/accounts.json"))
     parser.add_argument("--chroma-url", help="Existing dedicated local Chroma endpoint")
-    parser.add_argument("--admin-dsn-file", type=Path, help="Dedicated test database control for the complaint fixture")
+    parser.add_argument(
+        "--admin-dsn-file", type=Path, help="Dedicated test database control for the complaint fixture"
+    )
     args = parser.parse_args()
     accounts = json.loads(args.accounts.read_text())
     canaries = tuple(markers().values())
@@ -200,12 +246,21 @@ def main():
     if args.chroma_url:
         result["native_chroma_two_index_passes"] = capture_native_vectors(accounts, args.chroma_url)
     if args.admin_dsn_file:
-        result["untrusted_complaint"] = capture_untrusted_complaint(accounts, args.admin_dsn_file.read_text().strip())
+        result["untrusted_complaint"] = capture_untrusted_complaint(
+            accounts, args.admin_dsn_file.read_text().strip()
+        )
     denied = []
-    for table, field in {"ocs_postings": "kind", "audit_events": "result",
-                         "simulator_postings": "kind", "copilot_chunks": "active", "complaints": "body",
-                         "adjustments": "finance_manifest", "case_access": "can_unmask",
-                         "finance_loss_decisions": "source_digest", "alert_delivery": "state"}.items():
+    for table, field in {
+        "ocs_postings": "kind",
+        "audit_events": "result",
+        "simulator_postings": "kind",
+        "copilot_chunks": "active",
+        "complaints": "body",
+        "adjustments": "finance_manifest",
+        "case_access": "can_unmask",
+        "finance_loss_decisions": "source_digest",
+        "alert_delivery": "state",
+    }.items():
         try:
             with app.state.connect() as conn:
                 conn.execute(f"UPDATE {table} SET {field}={field} WHERE FALSE")

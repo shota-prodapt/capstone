@@ -1,11 +1,11 @@
 """Recheck the synthetic local privacy sinks and submit one internal recovery sample."""
 
 import argparse
-from contextlib import contextmanager
 import json
 import os
-from pathlib import Path
 import stat
+from contextlib import contextmanager
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import uuid4
@@ -19,13 +19,19 @@ from psycopg.rows import dict_row
 from app import monitor
 from app.bootstrap import initialize
 from app.copilot import (
-    Chroma, DEPLOYMENT, EMBEDDING, LIVE_QUESTION, LUNA, OpenAILive, TARIFF,
-    _chunk_id, local_embedding,
+    DEPLOYMENT,
+    EMBEDDING,
+    LIVE_QUESTION,
+    LUNA,
+    TARIFF,
+    Chroma,
+    OpenAILive,
+    _chunk_id,
+    local_embedding,
 )
 from app.privacy import PrivacyBoundary
 from tools.phase9_fault_smoke import capture_local_sinks, capture_native_vectors
 from tools.sinks import markers
-
 
 COMPONENT = "sensitive_data"
 IDENTITY = "OPS-PRIVACY"
@@ -43,12 +49,20 @@ def _require(valid, code):
 def _state(conn, *, lock=False):
     tail = " FOR UPDATE" if lock else ""
     # Same lock order as monitor.sample.
-    health = conn.execute("""
+    health = conn.execute(
+        """
         SELECT failures,successes,checked_at FROM dependency_health WHERE component=%s
-    """ + tail, (COMPONENT,)).fetchone()
-    alert = conn.execute("""
+    """
+        + tail,
+        (COMPONENT,),
+    ).fetchone()
+    alert = conn.execute(
+        """
         SELECT version,status,actor FROM service_alerts WHERE id=%s AND component=%s
-    """ + tail, (IDENTITY, COMPONENT)).fetchone()
+    """
+        + tail,
+        (IDENTITY, COMPONENT),
+    ).fetchone()
     if not alert or alert["status"] not in ("OPEN", "ACK"):
         return None
     return alert, health
@@ -86,22 +100,40 @@ def recheck(connect, run_checks, *, now=None):
 
 def _approved_native_dsn(path):
     info = path.lstat()
-    _require(stat.S_ISREG(info.st_mode) and info.st_mode & 0o077 == 0 and info.st_uid == os.getuid(),
-             "private_dsn_required")
+    _require(
+        stat.S_ISREG(info.st_mode) and info.st_mode & 0o077 == 0 and info.st_uid == os.getuid(),
+        "private_dsn_required",
+    )
     allowed = {"host", "port", "user", "dbname"}
     fields = conninfo_to_dict(path.read_text().strip())
-    _require(set(fields) <= allowed and fields.get("port") == "55439"
-             and fields.get("user") == "p9admin" and fields.get("dbname") == "telecom_p9",
-             "dedicated_native_dsn_required")
+    _require(
+        set(fields) <= allowed
+        and fields.get("port") == "55439"
+        and fields.get("user") == "p9admin"
+        and fields.get("dbname") == "telecom_p9",
+        "dedicated_native_dsn_required",
+    )
     host = Path(fields.get("host", ""))
-    _require(host.parent == Path("/private/tmp") and host.name.startswith("telecom-p9.socket."),
-             "dedicated_native_socket_required")
+    _require(
+        host.parent == Path("/private/tmp") and host.name.startswith("telecom-p9.socket."),
+        "dedicated_native_socket_required",
+    )
     directory = host.lstat()
-    _require(stat.S_ISDIR(directory.st_mode) and directory.st_mode & 0o077 == 0
-             and directory.st_uid == os.getuid(), "private_socket_required")
+    _require(
+        stat.S_ISDIR(directory.st_mode)
+        and directory.st_mode & 0o077 == 0
+        and directory.st_uid == os.getuid(),
+        "private_socket_required",
+    )
     # Use explicit connection fields to avoid unrelated libpq environment settings.
-    return make_conninfo(host=str(host), port="55439", user="p9admin", dbname="telecom_p9",
-                         connect_timeout=3, sslmode="disable")
+    return make_conninfo(
+        host=str(host),
+        port="55439",
+        user="p9admin",
+        dbname="telecom_p9",
+        connect_timeout=3,
+        sslmode="disable",
+    )
 
 
 @contextmanager
@@ -128,29 +160,60 @@ def _probe_mock_provider(dsn, markers_by_point):
         body = json.loads(request.content)
         calls.append(request.url.path)
         if request.url.path == "/v1/embeddings":
-            _require(body == {"model": EMBEDDING, "input": [TARIFF.excerpt, DEPLOYMENT.excerpt, LIVE_QUESTION]},
-                     "mock_embed_contract")
-            return httpx.Response(200, json={"model": EMBEDDING, "data": [
-                {"index": index, "embedding": [0.05] * 1536} for index in range(3)
-            ], "usage": {"total_tokens": 9}})
-        _require(request.url.path == "/v1/responses" and body.get("model") == LUNA
-                 and body.get("store") is False and body.get("max_output_tokens") == 256,
-                 "mock_luna_contract")
+            _require(
+                body == {"model": EMBEDDING, "input": [TARIFF.excerpt, DEPLOYMENT.excerpt, LIVE_QUESTION]},
+                "mock_embed_contract",
+            )
+            return httpx.Response(
+                200,
+                json={
+                    "model": EMBEDDING,
+                    "data": [{"index": index, "embedding": [0.05] * 1536} for index in range(3)],
+                    "usage": {"total_tokens": 9},
+                },
+            )
+        _require(
+            request.url.path == "/v1/responses"
+            and body.get("model") == LUNA
+            and body.get("store") is False
+            and body.get("max_output_tokens") == 256,
+            "mock_luna_contract",
+        )
         content = {
-            "status": "answer", "fact_id": "approved_tariff", "citation": TARIFF.citation,
+            "status": "answer",
+            "fact_id": "approved_tariff",
+            "citation": TARIFF.citation,
         }
-        return httpx.Response(200, json={"model": LUNA, "output": [{
-            "type": "message", "content": [{"type": "output_text", "text": json.dumps(content)}],
-        }], "usage": {"total_tokens": 12}})
+        return httpx.Response(
+            200,
+            json={
+                "model": LUNA,
+                "output": [
+                    {
+                        "type": "message",
+                        "content": [{"type": "output_text", "text": json.dumps(content)}],
+                    }
+                ],
+                "usage": {"total_tokens": 12},
+            },
+        )
 
-    mock = OpenAILive(lambda: psycopg.connect(dsn), "local-mock-placeholder",
-                      transport=httpx.MockTransport(request_handler), boundary=boundary)
+    mock = OpenAILive(
+        lambda: psycopg.connect(dsn),
+        "local-mock-placeholder",
+        transport=httpx.MockTransport(request_handler),
+        boundary=boundary,
+    )
     _require(mock.embed([TARIFF.excerpt, DEPLOYMENT.excerpt, LIVE_QUESTION]) is not None, "mock_embed")
     _require(mock.explain_tariff(), "mock_luna")
     saw = boundary.snapshot()
     points = ("tool_result", "final_prompt", "raw_response", "embed_chunk", "embed_query", "embed_response")
-    _require(calls == ["/v1/embeddings", "/v1/responses"] and not saw["blocked"]
-             and all(saw["observed"].get(point) == 1 for point in points), "mock_boundary_observation")
+    _require(
+        calls == ["/v1/embeddings", "/v1/responses"]
+        and not saw["blocked"]
+        and all(saw["observed"].get(point) == 1 for point in points),
+        "mock_boundary_observation",
+    )
     return saw
 
 

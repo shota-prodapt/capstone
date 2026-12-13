@@ -1,10 +1,12 @@
 """Convert private synthetic JSON Lines to token-only files with exclusive creation."""
+
 import argparse
 import json
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from app.protected_intake import protect, classify_message
+
+from app.protected_intake import classify_message, protect
 
 
 def stage(source, target, keyfile):
@@ -17,8 +19,11 @@ def stage(source, target, keyfile):
             item = json.loads(line)
             if not isinstance(item, dict):
                 raise ValueError("invalid_profile")
-            data = (classify_message(item["channel"], item.get("body"))
-                    if "channel" in item else protect(item, key))
+            data = (
+                classify_message(item["channel"], item.get("body"))
+                if "channel" in item
+                else protect(item, key)
+            )
             output.write(json.dumps(data, sort_keys=True) + "\n")
             count += 1
         if not count:

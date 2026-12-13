@@ -1,17 +1,18 @@
 """Install, verify, or run the pinned Chroma standalone release on loopback."""
+
 import argparse
-from dataclasses import dataclass
-from hashlib import sha256
 import json
 import os
-from pathlib import Path
 import platform
+import ssl
 import stat
 import subprocess
 import tempfile
+from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import Path
 from urllib.parse import urlsplit
-from urllib.request import HTTPSHandler, HTTPRedirectHandler, Request, build_opener
-import ssl
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 import certifi
 
@@ -22,7 +23,9 @@ STORAGE = PRIVATE / "chroma-data"
 VERSION = "1.4.4"
 RELEASE = f"cli-{VERSION}"
 RELEASE_BASE = f"https://github.com/chroma-core/chroma/releases/download/{RELEASE}/"
-RELEASE_HOSTS = frozenset({"github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"})
+RELEASE_HOSTS = frozenset(
+    {"github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"}
+)
 
 
 @dataclass(frozen=True)
@@ -35,10 +38,14 @@ class Asset:
 # Recorded from the upstream cli-1.4.4 release asset metadata.
 ASSETS = {
     ("Darwin", "arm64"): Asset(
-        "chroma-macos-arm64", 60_527_064, "3daa51a58f3792092e53b1a2ab574478665d07868fbd6cd6730a60a1794663e5",
+        "chroma-macos-arm64",
+        60_527_064,
+        "3daa51a58f3792092e53b1a2ab574478665d07868fbd6cd6730a60a1794663e5",
     ),
     ("Linux", "x86_64"): Asset(
-        "chroma-linux", 535_681_216, "807e8ed0ef9e37a00905bedaa58ca540df734b7cbc51497a67bc5ea3cbd58d5d",
+        "chroma-linux",
+        535_681_216,
+        "807e8ed0ef9e37a00905bedaa58ca540df734b7cbc51497a67bc5ea3cbd58d5d",
     ),
 }
 
@@ -73,7 +80,9 @@ def https_open(url, hosts, *, timeout=30, accept="application/json"):
     _allow_url(url, hosts)
     context = ssl.create_default_context(cafile=certifi.where())
     opener = build_opener(HTTPSHandler(context=context), _SafeRedirect(hosts))
-    return opener.open(Request(url, headers={"User-Agent": "Telecom-RA-Phase9", "Accept": accept}), timeout=timeout)
+    return opener.open(
+        Request(url, headers={"User-Agent": "Telecom-RA-Phase9", "Accept": accept}), timeout=timeout
+    )
 
 
 def _private_dir(path, *, create=False):
@@ -83,7 +92,11 @@ def _private_dir(path, *, create=False):
         identity = path.lstat()
     except FileNotFoundError:
         raise ChromaError("private Chroma directory is missing") from None
-    if not stat.S_ISDIR(identity.st_mode) or identity.st_uid != os.getuid() or stat.S_IMODE(identity.st_mode) != 0o700:
+    if (
+        not stat.S_ISDIR(identity.st_mode)
+        or identity.st_uid != os.getuid()
+        or stat.S_IMODE(identity.st_mode) != 0o700
+    ):
         raise ChromaError("private Chroma directory must be owner-only")
 
 
@@ -94,7 +107,11 @@ def _file_digest(path, size):
         raise ChromaError("verified Chroma binary is missing or unreadable") from None
     with os.fdopen(desc, "rb") as file:
         identity = os.fstat(file.fileno())
-        if not stat.S_ISREG(identity.st_mode) or identity.st_uid != os.getuid() or stat.S_IMODE(identity.st_mode) != 0o700:
+        if (
+            not stat.S_ISREG(identity.st_mode)
+            or identity.st_uid != os.getuid()
+            or stat.S_IMODE(identity.st_mode) != 0o700
+        ):
             raise ChromaError("Chroma binary must be an owner-only executable")
         if identity.st_size != size:
             raise ChromaError("Chroma binary size mismatch")
@@ -121,12 +138,24 @@ def verify():
     checksum = _file_digest(BINARY, asset.size)
     if checksum != asset.digest:
         raise ChromaError("Chroma binary SHA-256 mismatch")
-    result = subprocess.run([str(BINARY), "--version"], cwd=PRIVATE, env=_runtime_env(),
-                            capture_output=True, text=True, timeout=15, check=False)
+    result = subprocess.run(
+        [str(BINARY), "--version"],
+        cwd=PRIVATE,
+        env=_runtime_env(),
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
     if result.returncode or result.stdout.strip() != f"chroma {VERSION}":
         raise ChromaError("Chroma binary version mismatch")
-    return {"asset": asset.name, "release": RELEASE, "version": VERSION,
-            "sha256": checksum, "bytes": asset.size}
+    return {
+        "asset": asset.name,
+        "release": RELEASE,
+        "version": VERSION,
+        "sha256": checksum,
+        "bytes": asset.size,
+    }
 
 
 def install():
@@ -140,8 +169,9 @@ def install():
         checksum = sha256()
         total = 0
         with os.fdopen(desc, "wb") as output:
-            with https_open(RELEASE_BASE + asset.name, RELEASE_HOSTS, timeout=120,
-                            accept="application/octet-stream") as stream:
+            with https_open(
+                RELEASE_BASE + asset.name, RELEASE_HOSTS, timeout=120, accept="application/octet-stream"
+            ) as stream:
                 for block in iter(lambda: stream.read(1024 * 1024), b""):
                     total += len(block)
                     if total > asset.size:
@@ -169,8 +199,11 @@ def run(port):
     _private_dir(STORAGE / "config", create=True)
     os.umask(0o077)
     os.chdir(STORAGE)
-    os.execve(BINARY, [str(BINARY), "run", "--host", "127.0.0.1", "--port", str(port),
-                      "--path", str(STORAGE)], _runtime_env())
+    os.execve(
+        BINARY,
+        [str(BINARY), "run", "--host", "127.0.0.1", "--port", str(port), "--path", str(STORAGE)],
+        _runtime_env(),
+    )
 
 
 def main():

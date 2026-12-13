@@ -1,28 +1,66 @@
 """Fail-closed boundary checks with aggregate-only evidence for the synthetic pilot."""
 
-from collections import Counter
 import json
 import math
-from threading import Lock
 import re
 import unicodedata
+from collections import Counter
+from threading import Lock
 
 QUESTION_MAX_LENGTH = 350
-POINTS = frozenset({
-    "final_prompt", "raw_response", "tool_result", "session_history",
-    "embed_chunk", "embed_query", "embed_response",
-    "vector_write", "vector_read", "vector_query", "vector_result", "reindex",
-    "stdout", "stderr", "trace", "error", "otel", "metric", "alert", "outbox",
-    "notification", "retry", "s5", "final_ui", "complaint_summary", "question_input",
-})
-TEXT_POINTS = frozenset({
-    "final_prompt", "raw_response", "tool_result", "session_history",
-    "embed_chunk", "embed_query", "embed_response", "vector_write", "vector_read",
-    "vector_query", "vector_result", "reindex", "final_ui", "complaint_summary", "question_input",
-})
+POINTS = frozenset(
+    {
+        "final_prompt",
+        "raw_response",
+        "tool_result",
+        "session_history",
+        "embed_chunk",
+        "embed_query",
+        "embed_response",
+        "vector_write",
+        "vector_read",
+        "vector_query",
+        "vector_result",
+        "reindex",
+        "stdout",
+        "stderr",
+        "trace",
+        "error",
+        "otel",
+        "metric",
+        "alert",
+        "outbox",
+        "notification",
+        "retry",
+        "s5",
+        "final_ui",
+        "complaint_summary",
+        "question_input",
+    }
+)
+TEXT_POINTS = frozenset(
+    {
+        "final_prompt",
+        "raw_response",
+        "tool_result",
+        "session_history",
+        "embed_chunk",
+        "embed_query",
+        "embed_response",
+        "vector_write",
+        "vector_read",
+        "vector_query",
+        "vector_result",
+        "reindex",
+        "final_ui",
+        "complaint_summary",
+        "question_input",
+    }
+)
 CREDENTIALS = re.compile(
     r"(?:\bsk-[a-z0-9_-]{8,}|\bbearer\s+[a-z0-9._-]{8,}|"
-    r"\b(?:api[ _-]?key|password|secret)\s*[:=]\s*\S+)", re.I,
+    r"\b(?:api[ _-]?key|password|secret)\s*[:=]\s*\S+)",
+    re.I,
 )
 PII = re.compile(
     r"[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?<![\w])(?:[0-9][ .()+-]*){8,}|"
@@ -32,9 +70,18 @@ PII = re.compile(
 )
 TIMESTAMP = re.compile(r"\b\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2}| UTC)?\b")
 EMAIL = re.compile(r"[\w.+-]+@[\w.-]+\.[a-z]{2,}", re.I)
-ID_FIELDS = {"id", "ids", "correlation", "correlation_id", "recorded_at", "changed_at", "attempted_at",
-             "created_at", "occurred_at", "posted_at"}
-
+ID_FIELDS = {
+    "id",
+    "ids",
+    "correlation",
+    "correlation_id",
+    "recorded_at",
+    "changed_at",
+    "attempted_at",
+    "created_at",
+    "occurred_at",
+    "posted_at",
+}
 
 
 class PrivacyViolation(ValueError):
@@ -119,7 +166,11 @@ class PrivacyBoundary:
                     raise PrivacyViolation()
                 if CREDENTIALS.search(normalized) or EMAIL.search(normalized):
                     raise PrivacyViolation()
-                if point in TEXT_POINTS and field not in ID_FIELDS and PII.search(TIMESTAMP.sub("", normalized)):
+                if (
+                    point in TEXT_POINTS
+                    and field not in ID_FIELDS
+                    and PII.search(TIMESTAMP.sub("", normalized))
+                ):
                     raise PrivacyViolation()
         except (PrivacyViolation, UnicodeError, RecursionError, ValueError):
             with self._lock:
@@ -128,4 +179,7 @@ class PrivacyBoundary:
 
     def snapshot(self):
         with self._lock:
-            return {"observed": dict(sorted(self._observed.items())), "blocked": dict(sorted(self._blocked.items()))}
+            return {
+                "observed": dict(sorted(self._observed.items())),
+                "blocked": dict(sorted(self._blocked.items())),
+            }

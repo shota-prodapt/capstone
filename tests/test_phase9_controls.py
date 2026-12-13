@@ -1,57 +1,20 @@
 """End-to-end authorization and local operations checks on isolated disposable schemas."""
-import json
-import os
-from datetime import datetime, timedelta, timezone
-from uuid import uuid4
 
-import psycopg
-import pytest
-from fastapi.testclient import TestClient
-from psycopg import sql
-from psycopg.conninfo import make_conninfo
-from psycopg.rows import dict_row
+from datetime import datetime, timedelta, timezone
 
 from app import monitor
-from app.bootstrap import initialize
-from app.main import create_app
 from app.security import verify_audit
-from tools.phase9_smoke import Trial, action, approve, execute_request, expect, propose
-
-
-@pytest.fixture
-def sandbox(tmp_path, monkeypatch):
-    base = os.getenv("P9_TEST_DATABASE_URL")
-    if not base:
-        pytest.skip("P9_TEST_DATABASE_URL required")
-    name = "controls_" + uuid4().hex
-    dsn = make_conninfo(base, options=f"-c search_path={name}")
-    with psycopg.connect(base, autocommit=True) as admin:
-        admin.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(name)))
-        try:
-            path = tmp_path / "accounts.json"
-            initialize(dsn, path)
-            accounts = json.loads(path.read_text())
-            monkeypatch.delenv("P9_DATABASE_URL_FILE", raising=False)
-            monkeypatch.delenv("P9_CHROMA_URL", raising=False)
-            monkeypatch.setenv("P9_DATABASE_URL", dsn)
-            monkeypatch.setenv("P9_LIVE_SMOKE", "0")
-            app = create_app()
-
-            def login(user):
-                return Trial(TestClient(app), user, accounts[user])
-
-            with psycopg.connect(dsn, row_factory=dict_row, autocommit=True) as db:
-                yield app, db, login
-        finally:
-            admin.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(name)))
+from tools.phase9_smoke import action, approve, execute_request, expect, propose
 
 
 def test_existing_cases_grants_vault_region_and_live_revocation(sandbox):
-    app, db, login = sandbox
+    _, db, login = sandbox
     care, ops, ra = map(login, ("agent", "operator", "analyst"))
     db.execute("""INSERT INTO bill_cases VALUES ('CASE-OTHER','INC-42','T012','care'),
                 ('CASE-OUTSIDE','INC-45','PARTNER1','care')""")
-    db.execute("""INSERT INTO case_access(case_id,username) VALUES ('CASE-OTHER','operator'),('CASE-OUTSIDE','agent')""")
+    db.execute(
+        """INSERT INTO case_access(case_id,username) VALUES ('CASE-OTHER','operator'),('CASE-OUTSIDE','agent')"""
+    )
     assert care.get("/cases/CASE-43")["can_unmask"]
     for key in ("CASE-OTHER", "CASE-OUTSIDE"):
         care.get("/cases/" + key, 404)
@@ -88,7 +51,11 @@ def test_window_counts_and_assessment_replays_are_scoped(sandbox):
     db.execute("""INSERT INTO alarms(id,circle,kind,occurred_at,evidence_id)
         VALUES ('late','C07','background_operational','2026-12-10 00:35:00+00','control')""")
     for actor, count in ((ra, 160), (fin, 147)):
-        assert actor.get("/incidents")["alarm_count"] == actor.get("/incidents/INC-42")["window_alarm_count"] == count
+        assert (
+            actor.get("/incidents")["alarm_count"]
+            == actor.get("/incidents/INC-42")["window_alarm_count"]
+            == count
+        )
         assert actor.get("/incidents?circle=C07")["alarm_count"] == 120
     body = {"batch_id": "seed:usage", "rule_version": "ra-v1"}
     assert len(expect(ra.send("/runs", body, key="first"), 202)["incidents"]) == 5
@@ -109,20 +76,24 @@ def test_restricted_sections_and_length(sandbox):
     partner, security, ra = map(login, ("partner", "security", "analyst"))
     ok = expect(partner.send("/explain", {"scope_id": "INC-45", "question": "Partner settlement?"}))
     assert ok["status"] == "answer" and ok["citations"][0]["id"] == "SETTLEMENT"
-    denied = expect(partner.send("/explain", {"scope_id": "INC-45", "question": "Call history and location?"}))
+    denied = expect(
+        partner.send("/explain", {"scope_id": "INC-45", "question": "Call history and location?"})
+    )
     assert denied["status"] == "denied" and not denied["citations"]
     body = {"scope_id": "INC-46", "query": "investigation notes"}
     assert expect(security.send("/search", body))["citations"][0]["id"] == "RESTRICTED"
     assert not expect(ra.send("/search", body))["citations"]
-    expect(ra.send("/search", {**body, "query": "x"*351}), 422)
+    expect(ra.send("/search", {**body, "query": "x" * 351}), 422)
     assert db.execute("SELECT count(*) n FROM audit_events WHERE result='denied'").fetchone()["n"] >= 2
 
 
 def test_luna_three_failures_ack_reset_and_recovery(sandbox, monkeypatch):
     app, db, login = sandbox
     ops, ra = login("operator"), login("analyst")
+
     def unavailable(*args, **kwargs):
         return {"status": "hold", "dependencies": {"llm": "unavailable"}}
+
     monkeypatch.setattr(app.state.copilot, "explain", unavailable)
     for n in (1, 2, 3):
         expect(ra.send("/explain", {"scope_id": "INC-42", "question": "What changed?"}))
@@ -130,9 +101,11 @@ def test_luna_three_failures_ack_reset_and_recovery(sandbox, monkeypatch):
     alert = ops.get("/ops")["alerts"][0]
     assert alert["id"] == "OPS-LUNA" and alert["delivered"]
     now = datetime.now(timezone.utc)
+
     def probe(t, state="healthy"):
         with db.transaction():
-            monitor.sample(db, app.state.boundary, "llm", state, now=now+timedelta(seconds=t))
+            monitor.sample(db, app.state.boundary, "llm", state, now=now + timedelta(seconds=t))
+
     probe(0)
     probe(29)
     assert ops.get("/ops")["alerts"][0]["successes"] == 1
@@ -160,7 +133,28 @@ def test_balance_mismatch_stops_posting_until_retested_and_independently_resolve
     for offset in (0, 30, 60):
         with db.transaction():
             assert monitor.balances_ok(db)
-            monitor.sample(db, app.state.boundary, "balance_integrity", "healthy", now=now+timedelta(seconds=offset))
+            monitor.sample(
+                db, app.state.boundary, "balance_integrity", "healthy", now=now + timedelta(seconds=offset)
+            )
     assert monitor.blocked(db, "balance_integrity")
     assert expect(fin.send(route + "/resolve", body, ack["version"]))["status"] == "RESOLVED"
     assert not monitor.blocked(db, "balance_integrity")
+
+
+def test_local_dependency_failures_and_recovery_are_separate_from_luna(sandbox):
+    app, db, login = sandbox
+    ops = login("operator")
+    start = datetime.now(timezone.utc)
+    for component in ("local_embedding", "local_llm"):
+        for _ in range(3):
+            with db.transaction():
+                monitor.sample(db, app.state.boundary, component, "unavailable", now=start)
+    alerts = ops.get("/ops")["alerts"]
+    assert {alert["id"] for alert in alerts} == {"OPS-LOCAL-LLM", "OPS-LOCAL-EMBED"}
+    for seconds in (1, 31, 61):
+        with db.transaction():
+            monitor.sample(
+                db, app.state.boundary, "local_llm", "healthy", now=start + timedelta(seconds=seconds)
+            )
+    states = {row["id"]: row["status"] for row in ops.get("/ops")["alerts"]}
+    assert states == {"OPS-LOCAL-LLM": "RESOLVED", "OPS-LOCAL-EMBED": "OPEN"}

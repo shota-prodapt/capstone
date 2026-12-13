@@ -1,16 +1,16 @@
 """PostgreSQL migrations, deterministic synthetic sources, and registered source intake."""
 
-from argparse import ArgumentParser
 import csv
-from datetime import datetime, timezone
-from hashlib import sha256
-from io import BytesIO, StringIO
 import json
 import logging
 import os
-from pathlib import Path
 import re
 import stat
+from argparse import ArgumentParser
+from datetime import datetime, timezone
+from hashlib import sha256
+from io import BytesIO, StringIO
+from pathlib import Path
 from zlib import error as CompressionError
 
 from psycopg import connect
@@ -22,7 +22,6 @@ from pypdf.errors import PyPdfError
 from . import additional_controls
 from .public_profiles import AGGREGATES, stage_profiles
 
-
 # Parser diagnostics may quote untrusted document text. The intake owns fixed error codes.
 logging.getLogger("pypdf").setLevel(logging.CRITICAL + 1)
 
@@ -31,9 +30,17 @@ SCHEMA = Path(__file__).with_name("schema.sql")
 SEED_VERSION = "phase9-synthetic-v4"
 SEED_LOCK = 8926409
 FIELDS = (
-    "record_id", "subscriber_token", "service", "start_time", "arrival_time",
-    "duration_or_volume", "unit", "cell_cluster", "tariff_id",
-    "rated_amount_paise", "correlation_id",
+    "record_id",
+    "subscriber_token",
+    "service",
+    "start_time",
+    "arrival_time",
+    "duration_or_volume",
+    "unit",
+    "cell_cluster",
+    "tariff_id",
+    "rated_amount_paise",
+    "correlation_id",
 )
 WIDTHS = (6, 24, 8, 20, 20, 6, 4, 6, 6, 10, 12)
 FULL_DATA_WIDTHS = (18, 24, 8, 20, 20, 8, 8, 12, 6, 14, 12)
@@ -45,11 +52,17 @@ FORMATS = {
 }
 FILE_LIMIT = 32 * 1024 * 1024
 RECORD_ID = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,47}")
-PSEUDONYM = re.compile(r"(?i)(?:98XX-CIRCLE[0-9]{2}-SUB_[0-9]{3,6}|syn-[A-Z][A-Z0-9-]{0,20}|tok_[A-Za-z0-9_-]{8,36}|SUB-[0-9]{3,6}|91~[a-z0-9]{12,32}|p91_C[0-9]{2}_[a-f0-9]{24})")
+PSEUDONYM = re.compile(
+    r"(?i)(?:98XX-CIRCLE[0-9]{2}-SUB_[0-9]{3,6}|syn-[A-Z][A-Z0-9-]{0,20}|tok_[A-Za-z0-9_-]{8,36}|SUB-[0-9]{3,6}|91~[a-z0-9]{12,32}|p91_C[0-9]{2}_[a-f0-9]{24})"
+)
 COARSE_CELL = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,11}")
 SOURCE_TOTALS = {
-    "subscribers": 7000, "usage": 50000, "recharges": 10000,
-    "complaints": 5000, "tariff_documents": 30, "mediation_events": 10000,
+    "subscribers": 7000,
+    "usage": 50000,
+    "recharges": 10000,
+    "complaints": 5000,
+    "tariff_documents": 30,
+    "mediation_events": 10000,
     "ocs_postings": 17970,
 }
 
@@ -69,7 +82,9 @@ def seed(conn):
         if marker["sha256"] != expected:
             raise ValueError("seed_upgrade_requires_fresh_simulator")
         return False
-    if conn.execute("SELECT 1 FROM source_batches WHERE id IN ('phase9-synthetic-v1','phase9-synthetic-v2','phase9-synthetic-v3')").fetchone():
+    if conn.execute(
+        "SELECT 1 FROM source_batches WHERE id IN ('phase9-synthetic-v1','phase9-synthetic-v2','phase9-synthetic-v3')"
+    ).fetchone():
         raise ValueError("seed_upgrade_requires_fresh_simulator")
     stage_profiles(conn)
     generated = {"marker": 0, **SOURCE_TOTALS}
@@ -85,7 +100,9 @@ def seed(conn):
                     SEED_VERSION if source == "marker" else "seed:" + source,
                     "generated:" + source,
                     sha256(f"{SEED_VERSION}|{source}|{count}|{profile_digest}".encode()).hexdigest(),
-                    SEED_VERSION, count, count,
+                    SEED_VERSION,
+                    count,
+                    count,
                 )
                 for source, count in generated.items()
             ],
@@ -368,8 +385,13 @@ def _usage(row, *, circle=None, token_key=None):
         raw["cell_cluster"] = coarsen_cell(raw["cell_cluster"], circle or "")
     else:
         _identifier(raw["cell_cluster"], COARSE_CELL)
-    units = {"voice": {"sec", "min", "event"}, "sms": {"msg", "message"},
-             "data": {"kb", "mb", "event"}, "roaming": {"day"}, "purchase": {"purchase"}}
+    units = {
+        "voice": {"sec", "min", "event"},
+        "sms": {"msg", "message"},
+        "data": {"kb", "mb", "event"},
+        "roaming": {"day"},
+        "purchase": {"purchase"},
+    }
     if raw["unit"] not in units.get(raw["service"], set()):
         raise ValueError("invalid_service_unit")
     for field in ("start_time", "arrival_time"):
@@ -386,8 +408,15 @@ def _usage(row, *, circle=None, token_key=None):
 
 
 def _recharge(row, *, circle=None, token_key=None):
-    fields = {"recharge_id", "subscriber_token", "channel", "amount_paise",
-              "balance_before_paise", "balance_after_paise", "timestamp"}
+    fields = {
+        "recharge_id",
+        "subscriber_token",
+        "channel",
+        "amount_paise",
+        "balance_before_paise",
+        "balance_after_paise",
+        "timestamp",
+    }
     if type(row) is not dict or set(row) != fields:
         raise ValueError("invalid_recharge_schema")
     raw = dict(row)
@@ -419,8 +448,12 @@ def _mediation(line):
     if status not in {"received", "forwarded", "forward_failed"}:
         raise ValueError("invalid_forward_state")
     identifier = sha256(f"{timestamp}|{transaction}|{status}|{correlation}".encode()).hexdigest()
-    return identifier, {"timestamp": timestamp, "transaction_id": transaction,
-                        "status": status, "correlation_id": correlation}
+    return identifier, {
+        "timestamp": timestamp,
+        "transaction_id": transaction,
+        "status": status,
+        "correlation_id": correlation,
+    }
 
 
 def _tariff(page, number, file_hash):
@@ -431,18 +464,29 @@ def _tariff(page, number, file_hash):
     # Project only typed tariff facts. Arbitrary PDF prose never enters staging.
     clause = re.fullmatch(
         r"([A-Z][A-Z0-9]{1,5}) (v[0-9]{1,4}) \| (Roaming day pass|Voice minute|SMS message|Data megabyte|Plan purchase|Rated event)"
-        r" \| INR ([0-9]{1,8})\.([0-9]{2}) per (day|minute|message|megabyte|purchase|event)", text,
+        r" \| INR ([0-9]{1,8})\.([0-9]{2}) per (day|minute|message|megabyte|purchase|event)",
+        text,
     )
     cover = re.fullmatch(
-        r"Synthetic tariff ([A-Z][A-Z0-9]{1,5}) \| (C[0-9]{2}) \| Effective ([0-9]{2} [A-Z][a-z]{2} [0-9]{4}) IST", text,
+        r"Synthetic tariff ([A-Z][A-Z0-9]{1,5}) \| (C[0-9]{2}) \| Effective ([0-9]{2} [A-Z][a-z]{2} [0-9]{4}) IST",
+        text,
     )
     if clause:
         plan, version, service, rupees, paise, unit = clause.groups()
-        body = {"plan": plan, "version": version, "service": service, "unit": unit,
-                "amount_paise": 100 * int(rupees) + int(paise)}
+        body = {
+            "plan": plan,
+            "version": version,
+            "service": service,
+            "unit": unit,
+            "amount_paise": 100 * int(rupees) + int(paise),
+        }
     elif cover:
         plan, circle, effective = cover.groups()
-        body = {"plan": plan, "circle": circle, "effective": datetime.strptime(effective, "%d %b %Y").date().isoformat()}
+        body = {
+            "plan": plan,
+            "circle": circle,
+            "effective": datetime.strptime(effective, "%d %b %Y").date().isoformat(),
+        }
     else:
         raise ValueError("unrecognized_tariff_page")
     return f"{file_hash}:{number}", {"page": number, **body}
@@ -481,20 +525,26 @@ def _fixed_width(line):
     fields = {}
     offset = 0
     for field, width in zip(FIELDS, widths, strict=True):
-        fields[field] = line[offset:offset + width].strip()
+        fields[field] = line[offset : offset + width].strip()
         offset += width
     return fields
 
 
-def ingest_registered(conn, inbox, filename, source, expected_sha256, *, expected_rows=None,
-                      circle=None, token_key=None):
+def ingest_registered(
+    conn, inbox, filename, source, expected_sha256, *, expected_rows=None, circle=None, token_key=None
+):
     """Stage permitted synthetic input. It cannot change source postings or balances."""
     if source not in FORMATS or not re.fullmatch(r"[A-Za-z0-9_.-]{1,120}", filename):
         raise ValueError("invalid_registered_source")
     root = Path(inbox).resolve(strict=True)
     original = root / filename
     path = original.resolve(strict=True)
-    if path.parent != root or original.is_symlink() or path.suffix not in FORMATS[source] or not path.is_file():
+    if (
+        path.parent != root
+        or original.is_symlink()
+        or path.suffix not in FORMATS[source]
+        or not path.is_file()
+    ):
         raise ValueError("invalid_source_path")
     descriptor = os.open(original, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(descriptor, "rb") as file:
@@ -570,7 +620,8 @@ def ingest_registered(conn, inbox, filename, source, expected_sha256, *, expecte
                 reason = "conflicting_source_record"
             rejected += 1
             cursor.execute(
-                "INSERT INTO source_quarantine VALUES (%s,%s,%s)", (batch_id, number, reason),
+                "INSERT INTO source_quarantine VALUES (%s,%s,%s)",
+                (batch_id, number, reason),
             )
         cursor.execute(
             """
@@ -579,9 +630,14 @@ def ingest_registered(conn, inbox, filename, source, expected_sha256, *, expecte
             """,
             (accepted, duplicate, rejected, batch_id),
         )
-    return {"id": batch_id, "expected_rows": len(rows), "accepted_rows": accepted,
-            "duplicate_rows": duplicate, "quarantined_rows": rejected, "replayed": False}
-
+    return {
+        "id": batch_id,
+        "expected_rows": len(rows),
+        "accepted_rows": accepted,
+        "duplicate_rows": duplicate,
+        "quarantined_rows": rejected,
+        "replayed": False,
+    }
 
 
 def assess_incident(conn, incident_id):
@@ -673,9 +729,9 @@ def assess_incident(conn, incident_id):
     }
 
 
-
 def _link_usage(conn, row):
-    return conn.execute("""
+    return conn.execute(
+        """
         SELECT f.incident_id AS scope
         FROM transactions t JOIN evidenced_source_assessment a ON a.id=t.id
         JOIN finance_scope_transactions f ON f.transaction_id=t.id AND NOT f.is_control
@@ -684,27 +740,45 @@ def _link_usage(conn, row):
           AND t.quantity=%s AND t.unit=%s AND t.plan=%s AND t.circle=%s AND a.actual_paise=%s
           AND a.expected_paise IS NOT NULL
         """,
-        (row["record_id"], row["subscriber_token"], row["service"], row["start_time"],
-         row["arrival_time"], row["duration_or_volume"], row["unit"], row["tariff_id"], row["cell_cluster"],
-         row["rated_amount_paise"]),
+        (
+            row["record_id"],
+            row["subscriber_token"],
+            row["service"],
+            row["start_time"],
+            row["arrival_time"],
+            row["duration_or_volume"],
+            row["unit"],
+            row["tariff_id"],
+            row["cell_cluster"],
+            row["rated_amount_paise"],
+        ),
     ).fetchall()
 
 
 def _link_recharge(conn, row):
-    return conn.execute("""
+    return conn.execute(
+        """
         SELECT DISTINCT f.incident_id AS scope
         FROM recharges r JOIN transactions t ON t.subscriber_token=r.subscriber_token
         JOIN finance_scope_transactions f ON f.transaction_id=t.id AND NOT f.is_control
         WHERE r.id=%s AND r.subscriber_token=%s AND r.channel=%s AND r.amount_paise=%s
           AND r.balance_before_paise=%s AND r.balance_after_paise=%s AND r.posted_at=%s::timestamptz
         """,
-        (row["recharge_id"], row["subscriber_token"], row["channel"], row["amount_paise"],
-         row["balance_before_paise"], row["balance_after_paise"], row["timestamp"]),
+        (
+            row["recharge_id"],
+            row["subscriber_token"],
+            row["channel"],
+            row["amount_paise"],
+            row["balance_before_paise"],
+            row["balance_after_paise"],
+            row["timestamp"],
+        ),
     ).fetchall()
 
 
 def _link_mediation(conn, row):
-    return conn.execute("""
+    return conn.execute(
+        """
         SELECT DISTINCT f.incident_id AS scope
         FROM mediation_events m JOIN transactions t ON t.id=m.transaction_id
         JOIN finance_scope_transactions f ON f.transaction_id=t.id AND NOT f.is_control
@@ -716,7 +790,8 @@ def _link_mediation(conn, row):
 
 def _link_tariff(conn, row):
     if "circle" in row:
-        return conn.execute("""
+        return conn.execute(
+            """
             SELECT DISTINCT i.id AS scope
             FROM tariffs t JOIN incidents i ON i.plan=t.plan AND i.circle=t.circle
             WHERE t.plan=%s AND t.circle=%s
@@ -725,7 +800,8 @@ def _link_tariff(conn, row):
             """,
             (row["plan"], row["circle"], row["effective"]),
         ).fetchall()
-    return conn.execute("""
+    return conn.execute(
+        """
         SELECT DISTINCT i.id AS scope
         FROM tariffs t JOIN incidents i ON i.plan=t.plan AND i.circle=t.circle
         WHERE t.plan=%s AND t.approved_version=%s AND t.paise_per_unit=%s AND t.unit=%s
@@ -748,17 +824,18 @@ def _linked_incidents(conn, batch_id, source, expected_rows):
     if not rows or len(rows) != expected_rows:
         return [], 0
     link = {
-        "usage": _link_usage, "recharge": _link_recharge,
-        "mediation": _link_mediation, "tariff": _link_tariff,
+        "usage": _link_usage,
+        "recharge": _link_recharge,
+        "mediation": _link_mediation,
+        "tariff": _link_tariff,
     }[source]
     scoped = [set(item["scope"] for item in link(conn, row["payload"])) for row in rows]
     if any(len(matches) != 1 for matches in scoped):
         return [], 0
     scopes = sorted(set.union(*scoped))
-    if source == 'tariff' and len(scopes) != 1:
+    if source == "tariff" and len(scopes) != 1:
         return [], 0
     return scopes, len(rows)
-
 
 
 def detect_incident_candidates(conn, batch_id):
@@ -789,16 +866,21 @@ def detect_incident_candidates(conn, batch_id):
         (batch_id,),
     ).fetchall()
     return [
-        {**r, "bucket": r["bucket"].isoformat(),
-         "excess_paise": int(r["excess_paise"]), "missing_paise": int(r["missing_paise"])}
+        {
+            **r,
+            "bucket": r["bucket"].isoformat(),
+            "excess_paise": int(r["excess_paise"]),
+            "missing_paise": int(r["missing_paise"]),
+        }
         for r in rows
     ]
 
 
 def _evaluated(conn, result, scopes):
     evaluated = [assess_incident(conn, scope) for scope in scopes]
-    if not evaluated or any(scope is None or scope["unverified"] or not scope["transaction_count"]
-                            for scope in evaluated):
+    if not evaluated or any(
+        scope is None or scope["unverified"] or not scope["transaction_count"] for scope in evaluated
+    ):
         result.update(status="held", reason="source_coverage_incomplete", incidents=evaluated)
     else:
         result.update(status="completed", incidents=evaluated)
@@ -876,8 +958,9 @@ def main():
         elif args.command == "run":
             result = run_source(conn, args.batch)
         else:
-            result = ingest_registered(conn, args.inbox, args.file, args.source, args.sha256,
-                                       expected_rows=args.rows)
+            result = ingest_registered(
+                conn, args.inbox, args.file, args.source, args.sha256, expected_rows=args.rows
+            )
     print(json.dumps(result, sort_keys=True))
 
 

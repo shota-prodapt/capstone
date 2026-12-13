@@ -1,22 +1,70 @@
 """Create least-privilege runtime grants in an isolated native demo database."""
-from pathlib import Path
+
 import os
 import secrets
+from pathlib import Path
 
 import psycopg
 from psycopg.conninfo import make_conninfo
 
 from .bootstrap import initialize
 
-READ_ONLY = ("evidenced_source_assessment", "additional_control_results", "ops_complaint_totals", "bill_snapshot_cases", "bill_snapshot_sources",
-             "incidents", "staff", "transactions", "tariffs", "deployments", "subscribers", "ocs_postings",
-             "recharges", "alarms", "bill_cases", "mediation_events", "source_assessment",
-             "copilot_chunks", "copilot_complaint_intents", "finance_scope_transactions", "correlated_alarms", "case_access")
-READ_INSERT = ("usage_detection_events", "adjustments", "action_receipts", "audit_events", "simulator_postings", "adjustment_items", "decisions",
-               "staged_source_records", "source_quarantine", "assessment_runs", "simulator_releases", "recovery_checks", "alert_outbox",
-               "finance_recovery_evidence", "finance_replay_postings", "finance_loss_decisions",
-               "source_batch_records", "operation_links", "alert_delivery")
-READ_INSERT_UPDATE = ("copilot_business_attempts", "usage_stream_jobs", "incident_work", "source_batches", "copilot_live_attempts", "service_alerts", "simulator_balances", "subscriber_wallets", "dependency_health")
+READ_ONLY = (
+    "evidenced_source_assessment",
+    "additional_control_results",
+    "ops_complaint_totals",
+    "bill_snapshot_cases",
+    "bill_snapshot_sources",
+    "incidents",
+    "staff",
+    "transactions",
+    "tariffs",
+    "deployments",
+    "subscribers",
+    "ocs_postings",
+    "recharges",
+    "alarms",
+    "bill_cases",
+    "mediation_events",
+    "source_assessment",
+    "copilot_chunks",
+    "copilot_complaint_intents",
+    "finance_scope_transactions",
+    "correlated_alarms",
+    "case_access",
+)
+READ_INSERT = (
+    "usage_detection_events",
+    "adjustments",
+    "action_receipts",
+    "audit_events",
+    "simulator_postings",
+    "adjustment_items",
+    "decisions",
+    "staged_source_records",
+    "source_quarantine",
+    "assessment_runs",
+    "simulator_releases",
+    "recovery_checks",
+    "alert_outbox",
+    "finance_recovery_evidence",
+    "finance_replay_postings",
+    "finance_loss_decisions",
+    "source_batch_records",
+    "operation_links",
+    "alert_delivery",
+)
+READ_INSERT_UPDATE = (
+    "copilot_business_attempts",
+    "usage_stream_jobs",
+    "incident_work",
+    "source_batches",
+    "copilot_live_attempts",
+    "service_alerts",
+    "simulator_balances",
+    "subscriber_wallets",
+    "dependency_health",
+)
 
 
 def create_private(path, content):
@@ -35,8 +83,10 @@ def grant_runtime(conn):
     conn.execute("GRANT USAGE ON SCHEMA public TO telecom_app")
     conn.execute("GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO telecom_app")
     for privileges, tables in (
-        ("SELECT", READ_ONLY), ("SELECT, INSERT", READ_INSERT), ("SELECT, INSERT, UPDATE", READ_INSERT_UPDATE),
-        ("SELECT, INSERT, DELETE", ("sessions",))
+        ("SELECT", READ_ONLY),
+        ("SELECT, INSERT", READ_INSERT),
+        ("SELECT, INSERT, UPDATE", READ_INSERT_UPDATE),
+        ("SELECT, INSERT, DELETE", ("sessions",)),
     ):
         # All strings are constants owned by this module.
         conn.execute(f"GRANT {privileges} ON TABLE {', '.join(tables)} TO telecom_app")
@@ -62,7 +112,10 @@ def provision(socket, runtime_dir):
     stats = initialize(admin, Path(os.environ.get("P9_ACCOUNTS_FILE", "private/accounts.json")))
     with psycopg.connect(admin) as conn:
         grant_runtime(conn)
-    create_private(runtime_dir / "runtime.dsn", make_conninfo(**options, user="telecom_app", dbname="telecom_p9").encode())
+    create_private(
+        runtime_dir / "runtime.dsn",
+        make_conninfo(**options, user="telecom_app", dbname="telecom_p9").encode(),
+    )
     create_private(runtime_dir / "token.key", secrets.token_bytes(32))
     create_private(runtime_dir / "admin.dsn", admin.encode())
     return stats

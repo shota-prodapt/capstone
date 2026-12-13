@@ -1,19 +1,21 @@
 """Ordinary business explanations stay authoritative during a bounded Luna verification."""
 
-from contextlib import contextmanager
 import json
+from contextlib import contextmanager
 from typing import Callable
 
 import httpx
 import pytest
 
 from app.bill_snapshot import check_proposal
-from app.business_grounding import BusinessAnswer, Q2, Q2_SCOPE, Q3, Q3_SCOPE
+from app.business_grounding import Q2, Q2_SCOPE, Q3, Q3_SCOPE, BusinessAnswer
 from app.copilot import (
-    DEPLOYMENT, DUPLICATE_POLICY, DUPLICATE_POSTING, LUNA, OpenAILive,
+    DUPLICATE_POLICY,
+    DUPLICATE_POSTING,
+    LUNA,
     Copilot,
+    OpenAILive,
 )
-from test_phase9_controls import sandbox
 from tools.phase9_smoke import expect
 
 
@@ -21,11 +23,30 @@ def provider_response(request, value, references):
     payload = json.loads(request.content)
     assert request.url.host == "api.openai.com" and request.url.path == "/v1/responses"
     assert payload["model"] == LUNA and payload["store"] is False and payload["max_output_tokens"] == 512
-    return httpx.Response(200, json={"model": LUNA, "output": [{
-        "type": "message", "content": [{"type": "output_text", "text": json.dumps({
-            "status": "answer", "value": value, "references": references,
-        })}],
-    }], "usage": {"input_tokens": 30, "output_tokens": 12, "total_tokens": 42}})
+    return httpx.Response(
+        200,
+        json={
+            "model": LUNA,
+            "output": [
+                {
+                    "type": "message",
+                    "content": [
+                        {
+                            "type": "output_text",
+                            "text": json.dumps(
+                                {
+                                    "status": "answer",
+                                    "value": value,
+                                    "references": references,
+                                }
+                            ),
+                        }
+                    ],
+                }
+            ],
+            "usage": {"input_tokens": 30, "output_tokens": 12, "total_tokens": 42},
+        },
+    )
 
 
 def test_regular_http_routes_verify_one_attempt_each_on_actual_db(sandbox):
@@ -37,7 +58,9 @@ def test_regular_http_routes_verify_one_attempt_each_on_actual_db(sandbox):
         source_map = {row["id"]: row["facts"] for row in runtime["sources"]}
         encoded = json.dumps(runtime)
         assert Q2 not in encoded and Q3 not in encoded
-        assert all(word not in encoded for word in ("subscriber_token", "opening_balance", "recharge_history"))
+        assert all(
+            word not in encoded for word in ("subscriber_token", "opening_balance", "recharge_history")
+        )
         seen.append(set(source_map))
         if "P8" in source_map:
             assert source_map["P8"]["confirmed_purchases"] == 1
@@ -47,7 +70,10 @@ def test_regular_http_routes_verify_one_attempt_each_on_actual_db(sandbox):
         return provider_response(request, "R200-v4", ["C07.change", "T011", "R200.p2"])
 
     app.state.copilot.business_model = OpenAILive(
-        app.state.connect, "mock-only", transport=httpx.MockTransport(transport), boundary=app.state.boundary,
+        app.state.connect,
+        "mock-only",
+        transport=httpx.MockTransport(transport),
+        boundary=app.state.boundary,
     )
     for actor, scope, question, refs in (
         ("agent", Q2_SCOPE, Q2, {"D199.p3", "P8"}),
@@ -67,7 +93,12 @@ def test_regular_http_routes_verify_one_attempt_each_on_actual_db(sandbox):
         assert repeated["mode"].startswith("template_") and repeated["answer"] == first["answer"]
     assert len(seen) == 2
     assert db.execute("SELECT count(*) AS n FROM copilot_live_attempts").fetchone()["n"] == 0
-    assert db.execute("SELECT count(*) AS n FROM copilot_business_attempts WHERE outcome='passed'").fetchone()["n"] == 2
+    assert (
+        db.execute("SELECT count(*) AS n FROM copilot_business_attempts WHERE outcome='passed'").fetchone()[
+            "n"
+        ]
+        == 2
+    )
 
 
 class Budget:
@@ -94,11 +125,19 @@ class Budget:
 
 class ScriptedCopilot(Copilot):
     def _business_answer(self, scope, question, template, **options):
-        return BusinessAnswer("The authoritative credit remains INR 199.00.", 19900, {
-            "D199.p3": {"per_confirmed_purchase_paise": 19900},
-            "P8": {"confirmed_purchases": 1, "total_debit_paise": 39800, "cancelled_paise": 0,
-                   "prior_credit_net_paise": 0},
-        })
+        return BusinessAnswer(
+            "The authoritative credit remains INR 199.00.",
+            19900,
+            {
+                "D199.p3": {"per_confirmed_purchase_paise": 19900},
+                "P8": {
+                    "confirmed_purchases": 1,
+                    "total_debit_paise": 39800,
+                    "cancelled_paise": 0,
+                    "prior_credit_net_paise": 0,
+                },
+            },
+        )
 
     def _catalog(self, *args):
         return {"policy": DUPLICATE_POLICY, "posting": DUPLICATE_POSTING}, [], False
@@ -112,14 +151,20 @@ def _timeout(request):
     raise httpx.ReadTimeout("synthetic timeout", request=request)
 
 
-@pytest.mark.parametrize("transport,status", [
-    (_connection_cut, "fallback_provider"),
-    (_timeout, "fallback_timeout"),
-    (lambda request: httpx.Response(200, json={"model": LUNA, "unexpected": []}), "fallback_invalid_response"),
-    (lambda request: provider_response(request, True, ["D199.p3", "P8"]), "fallback_invalid_response"),
-    (lambda request: provider_response(request, 19899, ["D199.p3", "P8"]), "fallback_mismatch"),
-    (lambda request: provider_response(request, 19900, ["D199.p3"]), "fallback_mismatch"),
-])
+@pytest.mark.parametrize(
+    "transport,status",
+    [
+        (_connection_cut, "fallback_provider"),
+        (_timeout, "fallback_timeout"),
+        (
+            lambda request: httpx.Response(200, json={"model": LUNA, "unexpected": []}),
+            "fallback_invalid_response",
+        ),
+        (lambda request: provider_response(request, True, ["D199.p3", "P8"]), "fallback_invalid_response"),
+        (lambda request: provider_response(request, 19899, ["D199.p3", "P8"]), "fallback_mismatch"),
+        (lambda request: provider_response(request, 19900, ["D199.p3"]), "fallback_mismatch"),
+    ],
+)
 def test_default_explanation_is_preserved_on_verification_failures(transport: Callable, status):
     budget = Budget()
     calls = []
@@ -177,10 +222,10 @@ def test_shared_frozen_replay_rejects_b06_missing_usage_evidence():
     )
 
 
-
 def test_offline_billing_follows_posted_credits_and_reversals_without_provider(sandbox):
     _, db, login = sandbox
     care = login("agent")
+
     def explain():
         return expect(care.send("/explain", {"scope_id": Q2_SCOPE, "question": Q2}))
 
@@ -221,7 +266,7 @@ def test_offline_billing_follows_posted_credits_and_reversals_without_provider(s
 
 
 def test_reassigned_case_never_uses_catalog_from_previous_transaction(sandbox):
-    app, db, login = sandbox
+    _, db, login = sandbox
     care = login("agent")
     before = expect(care.send("/explain", {"scope_id": Q2_SCOPE, "question": Q2}))
     assert before["status"] == "answer" and any(doc["id"] == "P8" for doc in before["citations"])
@@ -235,7 +280,6 @@ def test_reassigned_case_never_uses_catalog_from_previous_transaction(sandbox):
         out = expect(reply, 404, "scope_not_found")
         assert "P8" not in reply.text and not out.get("citations") and not out.get("answer")
     assert not db.execute("SELECT 1 FROM copilot_business_attempts").fetchall()
-
 
 
 def test_q3_looks_back_seven_days_from_incident_cutoff(sandbox):
