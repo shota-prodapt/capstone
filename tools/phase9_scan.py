@@ -1,6 +1,7 @@
 """Block release on unverified files, Python pins, or direct Chroma advisories."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 from importlib import metadata, util
 import json
 from pathlib import Path
@@ -16,6 +17,7 @@ else:
     from phase9_chroma import ChromaError, RELEASE, VERSION, https_open, verify
 
 ROOT = Path(__file__).resolve().parents[1]
+CARGO_SHA = "ccc181d8494e9f5bc0ce26999384983aa63e49cfbea1a89d5c954c7529313a4a"
 LOCKS = ("requirements.lock", "tools/phase9_runtime.txt")
 PYPI = frozenset({"pypi.org"})
 GITHUB = frozenset({"api.github.com"})
@@ -126,24 +128,30 @@ def check_packages():
 def chroma_crates():
     with https_open(CARGO_LOCK, RAW, accept="text/plain") as response:
         contents = response.read(3_000_000)
+    if len(contents) == 3_000_000:
+        raise ScanError("Chroma release crate inventory exceeds scan bounds")
+    if sha256(contents).hexdigest() != CARGO_SHA:
+        raise ScanError("Chroma release inventory digest mismatch")
     packages = tomllib.loads(contents.decode())["package"]
     direct = sorted({(p["name"], p["version"]) for p in packages if RUST_PACKAGE.fullmatch(p["name"])})
     if not direct or not any(version == VERSION for _, version in direct):
         raise ScanError("Chroma release crate inventory does not match the binary version")
-    return direct
+    return direct, sha256(contents).hexdigest()
 
 
 def _rustsec_candidates(direct):
     tree = public_json(RUSTSEC_TREE, GITHUB)
     entries = tree.get("tree")
-    if tree.get("truncated") is not False or not isinstance(entries, list) or not any(
+    tree_sha = tree.get("sha", "")
+    if not re.fullmatch(r"[0-9a-f]{40}", tree_sha) or tree.get("truncated") is not False or not isinstance(entries, list) or not any(
         entry.get("path", "").startswith("crates/") for entry in entries
     ):
         raise ScanError("RustSec tree is missing or truncated")
     crates = {name for name, _ in direct}
-    return sorted({match[2] for entry in entries
-                   if entry.get("type") == "blob" and (match := RUST_ADVISORY_PATH.fullmatch(entry.get("path", "")))
-                   and match[1] in crates})
+    candidates = sorted({match[2] for entry in entries
+                         if entry.get("type") == "blob" and (match := RUST_ADVISORY_PATH.fullmatch(entry.get("path", "")))
+                         and match[1] in crates})
+    return candidates, tree_sha
 
 
 def _github_affected(direct):
@@ -168,13 +176,14 @@ def _github_affected(direct):
 
 def check_rust():
     rust = verify()
-    direct = chroma_crates()
+    direct, source_checksum = chroma_crates()
     # Cross-check explicit RustSec package matches against GitHub's package@
     # version range evaluator. A RustSec entry absent from the filtered global
     # index is conservatively reported for review, rather than silently waived.
-    candidates = _rustsec_candidates(direct)
+    candidates, tree_sha = _rustsec_candidates(direct)
     github = _github_affected(direct)
-    return ({**rust, "direct_crates_checked": len(direct), "rustsec_package_candidates": candidates,
+    return ({**rust, "direct_crates_checked": len(direct), "cargo_lock_sha256": source_checksum,
+             "rustsec_tree_sha": tree_sha, "rustsec_package_candidates": candidates,
              "scope": "authenticated release binary and direct Chroma crate names, excluding transitive Rust dependencies"},
             sorted(set(candidates + github)))
 

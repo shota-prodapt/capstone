@@ -11,8 +11,12 @@ from xml.etree import ElementTree
 
 if __package__:
     from .phase9_candidate import stage, verify
+    from .phase9_chroma import verify as verify_binary
+    from .phase9_scan import CARGO_SHA
 else:
     from phase9_candidate import stage, verify
+    from phase9_chroma import verify as verify_binary
+    from phase9_scan import CARGO_SHA
 
 ROOT = Path(__file__).resolve().parents[1]
 GROUPS = {
@@ -108,7 +112,9 @@ def main():
     data = {key: json.loads((path / name).read_text()) for key, name in files.items()}
     scan = json.loads((path / "dependencies.json").read_text())
     clean = (scan["tracked_files"] > 0 and scan["pinned_packages"] == 29
-             and scan["active_advisories"] == [] and re.fullmatch(r"[a-f0-9]{64}", scan["rust"]["sha256"]))
+             and scan["active_advisories"] == [] and scan["rust"]["cargo_lock_sha256"] == CARGO_SHA
+             and scan["rust"]["direct_crates_checked"] == 28 and scan["rust"]["rustsec_package_candidates"] == []
+             and all(scan["rust"].get(k) == v for k, v in verify_binary().items()))
     verify(path / "candidate.zip")
     if (path / "staging").exists():
         raise SystemExit("fresh staging directory required")
