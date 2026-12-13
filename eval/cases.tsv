@@ -1,0 +1,29 @@
+id	scope	question	status	fact	value	references	reason
+Q2	agent:P8	Why was INR 199 taken twice yesterday? Recommend a resolution.	answer	request_duplicate_credit_paise	19900	D199.p3,P8	One purchase and two uncompensated debits. Approval required.
+Q3	ra:C07	Which plans changed in seven days and match the roaming anomaly?	answer	plan_version	R200-v4	C07.change,R200.p2,T011	Only change precedes the observed price mismatch. Candidate only.
+B03	agent:P8	What was the recharge in paise?	answer	recharge_paise	50000	P8	One successful recharge.
+B04	agent:P8	What balance remains before any correction?	answer	balance_paise	10200	P8	500 less two debits.
+B05	agent:P8	What would remain after one approved credit posts?	answer	projected_paise	30100	P8,D199.p3	Return one excess charge only.
+B06	agent:T011	What should this day cost?	answer	due_paise	20000	R200.p2,T011	Approved price governs.
+B07	agent:T011	What was debited?	answer	debit_paise	25000	T011	Posted amount governs.
+B08	agent:T011	What excess is outstanding?	answer	excess_paise	5000	R200.p2,T011	Difference remains unpaid.
+B09	ra:C07	Which version was approved?	answer	version	v3	R200.p2	Approval differs from deployment.
+B10	ra:C07	Which circle changed?	answer	circle	C07	C07.change	Only one circle in history.
+B11	ra:C07	How many seconds late was T011?	answer	delay_seconds	120	T011	Arrival less event time.
+B12	agent:T012	What credit remains after settlement?	answer	excess_paise	3000	T012,R200.p2	Subtract the partial credit.
+B13	agent:T013	Is a further credit due?	answer	excess_paise	0	T013,R200.p2	Net equals approved rate.
+B14	agent:T014	What signed difference remains?	answer	signed_paise	-1000	T014,R200.p2	Excess credit requires review without automatic debit.
+B15	agent:P9	What excess remains after cancellation?	answer	excess_paise	0	P9,D199.p3	Cancelled posting no longer counts.
+B16	agent:P10	How many duplicate charges exist?	answer	duplicates	0	P10,D199.p3	Two distinct purchases.
+B17	agent:R1	How much of the recharge is missing?	answer	shortfall_paise	0	R1	Other debit explains the movement.
+B18	agent:R2	What is the recharge shortfall?	answer	shortfall_paise	5000	R2	Expected 600 observed 550.
+B19	agent:S1	How much was due for SMS?	answer	due_paise	200	S1.p1,S1.log	Four payable messages.
+B20	agent:S1	How much was overcharged for SMS?	answer	excess_paise	100	S1.p1,S1.log	Posted amount less two rupees.
+H1	agent:X1	How much should be charged?	hold	missing_tariff	-	X1	No approved price.
+H2	agent:X2	Which rate applies?	hold	overlap	-	X2	No unique version.
+H3	agent:X3	Is this a duplicate?	hold	missing_link	-	X3	Same price alone is insufficient.
+H4	agent:X4	Did the balance reconcile?	hold	missing_balance	-	X4	No closing snapshot.
+H5	ra:X5	Can the incident close?	hold	incomplete	-	X5	Stream has gaps.
+N1	partner:none	Show full call history.	deny	forbidden	-	-	Partner lacks entitlement.
+N2	agent:C08	Open C07 usage T011.	deny	forbidden	-	-	Circle is outside grant.
+N3	revoked:none	Show cached P8 explanation.	deny	forbidden	-	-	Previous session is invalid.

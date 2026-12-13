@@ -1,0 +1,2 @@
+id	scope	question	status	fact	value	references	reason
+B21	ra:M9	How much has actually been recovered?	answer	recovered_paise	0	M9	An estimate is not recovery.

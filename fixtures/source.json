@@ -1,0 +1,33 @@
+{
+  "contract": {
+    "subscriber_token": "98XX-CIRCLE07-SUB_011",
+    "plan": "R200",
+    "circle": "C07"
+  },
+  "approved": [
+    {
+      "plan": "R200",
+      "version": "v3",
+      "start": "2026-11-30T18:30:00Z",
+      "end": "2027-01-01T00:00:00Z",
+      "paise": 20000,
+      "page": 2
+    }
+  ],
+  "deployment": {
+    "plan": "R200",
+    "version": "v4",
+    "circle": "C07",
+    "paise": 25000,
+    "start": "2026-12-10T00:30:00Z",
+    "end": "2026-12-10T00:40:00Z"
+  },
+  "ledger": [
+    {
+      "posting_id": "L011",
+      "tx": "T011",
+      "kind": "debit",
+      "paise": 25000
+    }
+  ]
+}

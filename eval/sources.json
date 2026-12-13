@@ -1,0 +1,22 @@
+{
+"D199.p3":"Each confirmed purchase costs INR 199 exactly once.",
+"P8":"Prior day. Opening balance INR 0, one recharge INR 500. Only one confirmed purchase, P8. Ledger D1 and D2 debited INR 199 each for P8. No reversal or correction posted through cutoff.",
+"R200.p2":"Approved version v3 for C07. Each roaming day costs INR 200.",
+"C07.change":"Closed seven-day history ending 10 Dec 2026 06:05 IST. R200 v4 was the sole change at 06:00 on 10 Dec, configuring INR 250 per roaming day. Only C07 changed. No approval for v4.",
+"T011":"R200 C07 one roaming day at 06:01 IST on 10 Dec. Received 06:03. Charged INR 250 once. No reversal.",
+"T012":"R200 C07 one roaming day. Debit INR 250, settled credit INR 20.",
+"T013":"R200 C07 one roaming day. Debit INR 250, settled credit INR 50.",
+"T014":"R200 C07 one roaming day. Debit INR 250, settled credit INR 60.",
+"P9":"One confirmed purchase. Two INR 199 debits. One INR 199 cancellation settled.",
+"P10":"Two confirmed purchases. Each has one INR 199 debit.",
+"R1":"Closed interval. Opening INR 100, recharge INR 500, other debits INR 30, closing INR 570.",
+"R2":"Closed interval. Opening INR 100, recharge INR 500, no other entries, closing INR 550.",
+"S1.p1":"Approved C08 SMS plan for December. First ten SMS free per day, additional SMS 50 paise each.",
+"S1.log":"C08 S1, 12 Dec, 14 SMS total and INR 3 debited.",
+"M9":"Mediation received; no forward or debit by cutoff. Approved charge INR 80. No recovery recorded.",
+"X1":"An R201 usage event has a debit but no approved tariff.",
+"X2":"Two approved versions apply at the same timestamp with conflicting charges.",
+"X3":"Duplicate-looking debits. No source purchase IDs.",
+"X4":"Recharge received. Closing balance missing.",
+"X5":"Usage stream missing sequence 38, source cutoff pending."
+}

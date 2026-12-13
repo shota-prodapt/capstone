@@ -1,0 +1,5 @@
+* text=auto eol=lf
+fixtures/*.pdf binary
+fixtures/*.fw binary
+fixtures/*.csv -text
+eval/*.tsv -text

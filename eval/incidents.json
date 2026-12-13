@@ -1,0 +1,32 @@
+[
+  {
+    "id": "INC-42",
+    "cause": "tariff_error",
+    "count": 100,
+    "amount_paise": 500000
+  },
+  {
+    "id": "INC-43",
+    "cause": "duplicate_charging",
+    "count": 1,
+    "amount_paise": 19900
+  },
+  {
+    "id": "INC-44",
+    "cause": "mediation_drop",
+    "count": 1,
+    "amount_paise": 8000
+  },
+  {
+    "id": "INC-45",
+    "cause": "partner_gap",
+    "count": 2,
+    "amount_paise": 12000
+  },
+  {
+    "id": "INC-46",
+    "cause": "fraud",
+    "count": 3,
+    "amount_paise": 15000
+  }
+]

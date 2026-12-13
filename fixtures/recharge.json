@@ -1,0 +1,11 @@
+[
+  {
+    "recharge_id": "RC011",
+    "subscriber_token": "98XX-CIRCLE07-SUB_011",
+    "channel": "wallet",
+    "amount_paise": 50000,
+    "balance_before_paise": 0,
+    "balance_after_paise": 50000,
+    "timestamp": "2026-12-10T00:30:00Z"
+  }
+]

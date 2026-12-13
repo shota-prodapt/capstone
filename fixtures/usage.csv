@@ -1,0 +1,2 @@
+record_id,subscriber_token,service,start_time,arrival_time,duration_or_volume,unit,cell_cluster,tariff_id,rated_amount_paise,correlation_id
+T011,98XX-CIRCLE07-SUB_011,roaming,2026-12-10T00:31:00Z,2026-12-10T00:33:00Z,1,day,C-118,R200,25000,corr-42

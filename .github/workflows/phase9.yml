@@ -1,0 +1,98 @@
+name: Phase 9 verification
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    name: Regression and integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres-ci
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 3s --health-retries 12
+    env:
+      P9_TEST_DATABASE_URL: postgresql://postgres:postgres-ci@127.0.0.1:5432/postgres
+      P9_DATABASE_URL: postgresql://telecom_app:runtime-ci@127.0.0.1:5432/postgres
+      P9_TEST_CHROMA_URL: http://127.0.0.1:8810
+      P9_LIVE_SMOKE: '0'
+      ANONYMIZED_TELEMETRY: 'False'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check inputs and exercise the isolated simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          git ls-files -- '.env' 'private/*' | awk 'NF { found=1 } END { exit found }'
+          python -B tools/check_package.py
+          python -B -m compileall -q -f app tests tools eval
+          sha256sum -c eval/rc1.sha256
+          python -m pip install -r requirements.lock 'psycopg[binary]==3.2.9'
+          python -m pip check
+          python -m venv "$RUNNER_TEMP/chroma"
+          "$RUNNER_TEMP/chroma/bin/python" -m pip install -r requirements-db.txt
+          mkdir -p private/report
+          unset OPENAI_API_KEY
+          "$RUNNER_TEMP/chroma/bin/chroma" run --host 127.0.0.1 --port 8810 --path private/chroma >private/chroma.log 2>&1 &
+          vector_pid=$!
+          trap 'kill "$vector_pid" 2>/dev/null || true' EXIT
+          curl -fsS --retry 25 --retry-connrefused --retry-delay 1 "$P9_TEST_CHROMA_URL/api/v2/heartbeat"
+          export P9_THRESHOLD_REPORT=private/report/thresholds.json
+          python -B -m pytest -q -p no:cacheprovider --junitxml=private/report/tests.xml
+          printf '%s' "$P9_TEST_DATABASE_URL" >private/admin.dsn
+          P9_ADMIN_DATABASE_URL_FILE=private/admin.dsn python -B -m app.bootstrap
+          python -B - <<'PY'
+          import os, psycopg
+          from app.provision import grant_runtime
+          with psycopg.connect(os.environ["P9_TEST_DATABASE_URL"]) as conn:
+              conn.execute("CREATE ROLE telecom_app LOGIN PASSWORD 'runtime-ci'")
+              grant_runtime(conn)
+          PY
+          python -B -m uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8809 --no-access-log &
+          api_pid=$!
+          trap 'kill "$api_pid" "$vector_pid" 2>/dev/null || true' EXIT
+          curl -fsS --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:8809/health
+          python -B -m tools.phase9_smoke --admin-dsn-file private/admin.dsn >private/report/integration.json
+          python -B -m tools.phase9_fault_smoke --admin-dsn-file private/admin.dsn --chroma-url "$P9_TEST_CHROMA_URL" >private/report/fault.json
+
+      - name: Verify functional rejection for a one-paise mismatch
+        run: python -B .github/negative.py functional
+      - name: Verify privacy rejection for a synthetic leak count
+        run: python -B .github/negative.py privacy
+      - name: Verify AI rejection for three of five top-three hits
+        run: python -B .github/negative.py ai
+      - name: Recheck unmodified measurements and issue review record
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -B tools/phase9_gate.py private/report | tee private/report/ci.json
+          test -s private/report/review.json
+          mkdir -p reports
+          cp private/report/{ci,review,integration,thresholds,fault}.json reports/
+          echo "$GITHUB_SHA" > reports/commit.txt
+          echo '### Phase 9 simulator verification' >> "$GITHUB_STEP_SUMMARY"
+          echo 'All three negative controls blocked. The measured baseline passed. No deployment.' >> "$GITHUB_STEP_SUMMARY"
+          cat private/report/ci.json >> "$GITHUB_STEP_SUMMARY"
+      - name: Save aggregate evidence for review
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase9-review-${{ github.sha }}
+          path: reports/
+          if-no-files-found: error
+          retention-days: 14

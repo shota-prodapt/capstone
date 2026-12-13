@@ -1,0 +1,24 @@
+.env
+.env.*
+!.env.example
+.venv*/
+__pycache__/
+.pytest_cache/
+*.pyc
+.DS_Store
+*.pem
+*.key
+private/
+*.sqlite*
+
+# Local credentials, reports and source datasets
+*.dsn
+accounts.json
+*.p12
+*.pfx
+*.env
+*.log
+!fixtures/mediation.log
+raw/
+reports/
+evidence/

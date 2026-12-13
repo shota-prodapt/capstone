@@ -1,0 +1,29 @@
+# For isolated, synthetic Phase 8 checks only. No external mounts or static ports.
+services:
+  postgres:
+    image: postgres:16.9-alpine
+    environment:
+      POSTGRES_DB: p8_probe
+      POSTGRES_USER: p8_probe
+      POSTGRES_PASSWORD: ${P8_PASSWORD:?Generate a fresh password per run}
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
+    labels:
+      phase8.run: ${COMPOSE_PROJECT_NAME:?Use a new random project}
+    ports:
+      - "127.0.0.1::5432"
+    volumes:
+      - pg_probe:/var/lib/postgresql/data
+  chroma:
+    image: chromadb/chroma:1.0.20
+    environment:
+      ANONYMIZED_TELEMETRY: "false"
+      CHROMA_PERSIST_PATH: /data
+    labels:
+      phase8.run: ${COMPOSE_PROJECT_NAME:?Use a new random project}
+    ports:
+      - "127.0.0.1::8000"
+    volumes:
+      - vector_probe:/data
+volumes:
+  pg_probe: {}
+  vector_probe: {}
