@@ -28,10 +28,12 @@ jobs:
       P9_LIVE_SMOKE: '0'
       ANONYMIZED_TELEMETRY: 'False'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - name: Verify the checked-out revision
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - name: Check inputs and exercise the isolated simulator
