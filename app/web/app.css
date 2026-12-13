@@ -71,6 +71,8 @@ tr:last-child td { border-bottom: 0; }
 .form { max-width: 430px; margin: 0 auto; }
 label { display: grid; align-content: start; gap: 4px; font-size: .88rem; font-weight: 620; }
 .form label + label, .form button, form .result { margin-top: 10px; }
+.copilot-method { font-weight: 700; }
+.copilot-sources li + li { margin-top: 9px; }
 textarea { width: 100%; resize: vertical; }
 .notice, #notice { border: 1px solid var(--line); border-left: 4px solid #59897e; background: #f7fcf9; padding: 9px 12px; margin: 0 0 12px; border-radius: 4px; overflow-wrap: anywhere; }
 .notice.error, #notice.error { border-left-color: var(--error); background: #fff6f5; color: #772228; }

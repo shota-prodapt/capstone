@@ -15,7 +15,7 @@ group = sys.argv[1]
 name, keys, value = choices[group]
 with TemporaryDirectory() as directory:
     path = Path(directory)
-    for file in ("tests.xml", "ai.json", "integration.json", "fault.json", "thresholds.json"):
+    for file in ("candidate.zip", "dependencies.json", "tests.xml", "ai.json", "integration.json", "fault.json", "thresholds.json"):
         shutil.copyfile(Path("private/report") / file, path / file)
     target = path / name
     data = json.loads(target.read_text())
@@ -31,6 +31,6 @@ with TemporaryDirectory() as directory:
     # A missing input, crash or dependency problem must fail this control.
     if run.returncode != 1 or run.stderr.strip() != "blocked: " + group:
         raise SystemExit("Unexpected gate result for " + group)
-    if (path / "review.json").exists():
+    if (path / "review.json").exists() or (path / "staging").exists():
         raise SystemExit("Unexpected review record for " + group)
-    print(group, "injected condition blocked, no review record created")
+    print(group, "injected condition blocked, no staged archive or review record created")

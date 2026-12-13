@@ -28,7 +28,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import data, revenue, monitor
 from .privacy import PrivacyBoundary, PrivacyViolation, QUESTION_MAX_LENGTH
-from .copilot import Copilot
+from .copilot import CASE_EVIDENCE_BINDING, Copilot
 from .security import (
     SAFE_ID, RequestError, audit, authenticate, digest, fingerprint, password_hash, require_role,
     safe_note, session_user, validate_id,
@@ -539,7 +539,11 @@ def create_app(*, boundary=None):
                 raise RequestError(404, "scope_not_found")
             return ("fraud",)
         if scope.startswith("CASE-"):
-            scoped_case(conn, scope, user)
+            current_case = scoped_case(conn, scope, user)
+            catalog_binding = CASE_EVIDENCE_BINDING.get(scope)
+            if catalog_binding and catalog_binding != (current_case["incident_id"], current_case["transaction_id"]):
+                # A reused case identifier cannot authorize the previous transaction or its citations.
+                raise RequestError(404, "scope_not_found")
         else:
             require_role(user, "ra", "ops", "finance")
             revenue.read_incident(conn, scope, user)
@@ -697,7 +701,11 @@ def create_app(*, boundary=None):
                     ARRAY(SELECT flow FROM operation_links l WHERE l.correlation=e.correlation ORDER BY flow) AS flows
                 FROM audit_events e ORDER BY seq DESC LIMIT 60
             """).fetchall()
-            attempts = conn.execute("SELECT endpoint,outcome,input_tokens,output_tokens,total_tokens FROM copilot_live_attempts").fetchall()
+            attempts = conn.execute("""
+                SELECT endpoint,outcome,input_tokens,output_tokens,total_tokens FROM copilot_live_attempts
+                UNION ALL
+                SELECT endpoint,outcome,input_tokens,output_tokens,total_tokens FROM copilot_business_attempts
+            """).fetchall()
             extra = monitor.metrics(conn, attempts)
             dependencies = monitor.dependencies(conn)
         with observe_lock:

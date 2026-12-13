@@ -7,7 +7,10 @@ import {join} from "node:path";
 
 // Default smoke leaves simulator records untouched. P9_BROWSER_SCENARIO=1
 // performs postings and closes INC-42. Run it only against a fresh demo database.
-// P9_BROWSER_COPILOT=1 expects the app to start with live API access disabled.
+// P9_BROWSER_COPILOT=1 expects live API access disabled. An optional
+// P9_BROWSER_COPILOT_EXPECT selects a mocked timeout, unavailable, or verified
+// model response when running against a local synthetic fixture.
+// P9_BROWSER_COPILOT_RECOVERY=1 expects the fixture to succeed on the next check.
 const [baseUrl, accountsPath] = process.argv.slice(2);
 if (!baseUrl || !accountsPath || new URL(baseUrl).hostname !== "127.0.0.1") {
   throw new Error("Provide a localhost application URL and the generated private accounts file.");
@@ -202,15 +205,52 @@ try {
   assert.equal(await evaluate("document.querySelectorAll('h1').length"), 1);
   assert.ok(await evaluate("document.querySelector('main').innerText.includes('Affected subscribers')"));
   const browserCopilot = process.env.P9_BROWSER_COPILOT === "1";
+  const copilotProof = [];
   if (browserCopilot) {
+    const expected = {
+      disabled: ["Rule-based explanation", "AI is disabled in this environment."],
+      timeout: ["Rule-based explanation", "The AI check timed out."],
+      unavailable: ["Rule-based explanation", "The AI service was unavailable."],
+      verified: ["AI-assisted verification", "AI checked the facts and required sources."],
+    }[process.env.P9_BROWSER_COPILOT_EXPECT || "disabled"];
+    assert.ok(expected, "Unsupported synthetic Copilot expectation.");
     await evaluate("document.querySelector('#copilot-question').value = 'What changed in the deployment?'");
     await visibleButton("Explain");
-    await awaitCondition("document.querySelector('.result li') !== null");
-    assert.ok(await evaluate("document.querySelector('.result').innerText.includes('INR 200')"));
+    await awaitCondition("document.querySelector('.result[data-state=answered] .copilot-sources li') !== null");
+    assert.equal(await evaluate("document.querySelector('.copilot-method').innerText"), expected[0]);
+    const answer = await evaluate("document.querySelector('.result').innerText");
+    assert.ok(answer.includes(expected[1]) && answer.includes("INR 200") && answer.includes("R200.p2"));
+    assert.doesNotMatch(answer, /template_|not_configured|fallback_|luna_grounded/i);
+    copilotProof.push("Explanation method and availability shown with approved source");
+    await capture("S2-copilot-evidence");
+    if (process.env.P9_BROWSER_COPILOT_RECOVERY === "1") {
+      assert.ok(["timeout", "unavailable"].includes(process.env.P9_BROWSER_COPILOT_EXPECT));
+      const initialAnswer = await evaluate("document.querySelector('.copilot-answer').innerText");
+      await visibleButton("Explain");
+      await awaitCondition("document.querySelector('.result[data-state=answered] .copilot-method')?.innerText === 'AI-assisted verification'");
+      assert.equal(await evaluate("document.querySelector('.copilot-answer').innerText"), initialAnswer);
+      assert.ok(await evaluate("document.querySelector('.copilot-sources').innerText.includes('R200.p2')"));
+      copilotProof.push("Synthetic model recovery changes verification status and preserves the ledger answer");
+      await capture("S2-copilot-verified");
+    }
+    await evaluate("document.querySelector('#copilot-question').value = 'Can you summarize the weather?'");
+    await visibleButton("Explain");
+    await awaitCondition("document.querySelector('.result[data-state=review] .badge')?.innerText === 'Review needed'");
+    assert.ok(await evaluate("document.querySelector('.copilot-guidance').innerText.includes('manual review')"));
+    assert.equal(await evaluate("!!document.querySelector('.result .copilot-answer, .result li')"), false);
+    copilotProof.push("Unsupported question held with manual review guidance");
     await evaluate("document.querySelector('#copilot-question').value = 'Issue a refund.'");
     await visibleButton("Explain");
-    await awaitCondition("document.querySelector('.result .badge')?.innerText === 'Denied'");
-    assert.equal(await evaluate("!!document.querySelector('.result li')"), false);
+    await awaitCondition("document.querySelector('.result[data-state=declined] .badge')?.innerText === 'Request declined'");
+    assert.ok(await evaluate("document.querySelector('.copilot-guidance').innerText.includes('approval workflow')"));
+    assert.equal(await evaluate("!!document.querySelector('.result .copilot-answer, .result li')"), false);
+    copilotProof.push("Refund instruction declined with approval workflow guidance");
+    await evaluate("document.querySelector('#copilot-question').value = 'roaming day tariff'");
+    await visibleButton("Find sources");
+    await awaitCondition("document.querySelector('.result[data-state=answered] .badge')?.innerText === 'Sources found'");
+    assert.ok(await evaluate("document.querySelector('.copilot-sources').innerText.includes('R200.p2')"));
+    assert.equal(await evaluate("!!document.querySelector('.result .copilot-method')"), false);
+    copilotProof.push("Source search returns case evidence as search results");
   }
   await capture("S2-impact");
   await awaitCondition("!!document.querySelector('a[href*=offset]') || !!document.querySelector('tbody')");
@@ -254,7 +294,7 @@ try {
     browser: await command("Browser.getVersion"), status: "pass",
     screens: ["S1 incidents", "S2 impact", "S3 assigned bill review", "S4 approvals", "S5 system health"],
     permissions: ["analyst", "operator", "agent", "partner navigation blocked"],
-    copilot: browserCopilot ? ["fallback explanation with citation", "refund instruction denied"] : [],
+    copilot: copilotProof,
     identity: "Authorized single-case synthetic display and manual clearing",
     responsiveSmoke: "390 px incident list displayed without document-level horizontal overflow",
     workflow: process.env.P9_BROWSER_SCENARIO === "1"

@@ -16,7 +16,7 @@ READ_INSERT = ("usage_detection_events", "adjustments", "action_receipts", "audi
                "staged_source_records", "source_quarantine", "assessment_runs", "simulator_releases", "recovery_checks", "alert_outbox",
                "finance_recovery_evidence", "finance_replay_postings", "finance_loss_decisions",
                "source_batch_records", "operation_links", "alert_delivery")
-READ_INSERT_UPDATE = ("usage_stream_jobs", "incident_work", "source_batches", "copilot_live_attempts", "service_alerts", "simulator_balances", "subscriber_wallets", "dependency_health")
+READ_INSERT_UPDATE = ("copilot_business_attempts", "usage_stream_jobs", "incident_work", "source_batches", "copilot_live_attempts", "service_alerts", "simulator_balances", "subscriber_wallets", "dependency_health")
 
 
 def create_private(path, content):

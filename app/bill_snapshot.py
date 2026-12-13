@@ -12,6 +12,7 @@ import re
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from .grounding import match_claim
 from .privacy import PrivacyBoundary, PrivacyViolation, QUESTION_MAX_LENGTH
 
 SNAPSHOT_SCHEMA = """
@@ -299,11 +300,8 @@ def check_proposal(snapshot, proposal):
         return "no_answer"
     if not proposal or proposal.get("status") != "answer":
         return "deterministic_fallback"
-    expected = snapshot.get("value")
-    actual = proposal.get("observed_value")
-    refs = proposal.get("observed_reference_ids")
-    if (expected is None or type(actual) is not type(expected) or actual != expected
-            or not isinstance(refs, list) or not all(isinstance(x, str) for x in refs)
-            or len(set(refs)) != len(refs) or set(refs) != {row["id"] for row in snapshot["citations"]}):
-        return "deterministic_fallback"
-    return "verified_value_and_references"
+    verdict = match_claim(
+        snapshot.get("value"), [row["id"] for row in snapshot["citations"]],
+        proposal.get("observed_value"), proposal.get("observed_reference_ids"),
+    )
+    return "verified_value_and_references" if verdict == "verified" else "deterministic_fallback"

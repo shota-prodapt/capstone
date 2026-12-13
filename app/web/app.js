@@ -1,3 +1,5 @@
+import {describeCopilotResult} from "./copilot-presentation.js";
+
 const workspace = document.querySelector("#workspace");
 const navigation = document.querySelector("#navigation");
 const notice = document.querySelector("#notice");
@@ -359,9 +361,18 @@ function nextIncidentAction(item) {
   const status = String(item.status || "").toLowerCase();
   const recovery = Boolean(item.recovery_verified);
   const reconciled = Boolean(item.reconciled) || status === "reconciled";
+  const sourceHold = item.scope_confirmed === false || item.unverified_count > 0;
   if (status === "closed") {
-    return ["Closed. All closure checks passed when this incident was closed.",
+    const result = sourceHold
+      ? "The closed record has unresolved source evidence. Reopen the incident to review the affected entries."
+      : item.loss_acknowledged
+      ? "Finance acknowledged " + amount(item.leakage_paise) + " in unrecovered revenue. The incident is closed with that exception."
+      : "Closed. Recovery and reconciliation were confirmed for this version.";
+    return [result,
       session.role === "ra" ? incidentAction(item, "Reopen incident", "reopen", "Review a new or late entry.") : null];
+  }
+  if (sourceHold) {
+    return ["Review missing or inconsistent source records before confirming, approving, or closing this incident.", null];
   }
   if (status === "open" || status === "detected" || status === "unassigned" || status === "investigating") {
     return ["Revenue Assurance confirms the incident scope and root cause.",
@@ -405,29 +416,40 @@ function priorRefund(item) {
 function copilot(scopeId) {
   const question = element("textarea", {attributes: {id: "copilot-question", rows: "3", required: "", maxlength: "350"}});
   const submit = element("button", {className: "primary", attributes: {type: "submit"}}, "Explain");
-  const result = element("div", {className: "result", attributes: {"aria-live": "polite"}});
+  const result = element("div", {className: "result", attributes: {"aria-live": "polite", "aria-atomic": "true"}});
+  question.addEventListener("input", () => question.setCustomValidity(""));
   async function run(mode) {
     const input = question.value.trim();
-    if (!question.reportValidity() || !input) return;
+    if (!input) question.setCustomValidity("Enter a question about this case.");
+    if (!question.reportValidity()) return;
     submit.disabled = true;
     search.disabled = true;
     result.textContent = "Retrieving evidence…";
+    result.dataset.state = "loading";
     result.setAttribute("aria-busy", "true");
     try {
       const data = await post("/" + mode, {scope_id: scopeId, [mode === "search" ? "query" : "question"]: input});
-      const citations = data.citations || data.items || [];
+      const view = describeCopilotResult(data, mode);
+      result.dataset.state = view.status;
       result.replaceChildren(
-        data.status || data.mode ? element("p", {}, badge(data.status || data.mode),
-          data.mode && data.status ? " · " + human(data.mode) : "") : null,
-        ...(typeof data.answer === "string" ? [element("p", {}, data.answer)] : []),
-        ...(data.reason ? [element("p", {className: "context"}, human(data.reason))] : []),
-        citations.length ? element("ol", {}, citations.map(citation => element("li", {},
+        element("p", {}, element("span", {className: "badge " + view.tone}, view.label)),
+        view.method ? element("p", {className: "copilot-method"}, view.method) : null,
+        view.availability ? element("p", {className: "context"}, view.availability) : null,
+        view.answer ? element("p", {className: "copilot-answer"}, view.answer) : null,
+        view.reason ? element("p", {className: "copilot-guidance"}, view.reason) : null,
+        view.searchNote ? element("p", {className: "context"}, view.searchNote) : null,
+        view.citations.length ? element("h3", {}, "Sources") : null,
+        view.citations.length ? element("ol", {className: "copilot-sources"}, view.citations.map(citation => element("li", {},
           element("strong", {}, display(citation.title || citation.id)),
           element("div", {className: "context"}, [citation.id, citation.version].filter(Boolean).join(" · ")),
-          element("p", {}, display(citation.excerpt))))) : element("p", {className: "context"}, "No accessible citations returned."),
+          citation.excerpt ? element("p", {}, citation.excerpt) : null))) : null,
       );
     } catch (error) {
-      result.replaceChildren(element("p", {className: "notice error"}, error.message));
+      result.dataset.state = "unavailable";
+      const guidance = error.status === 503
+        ? "This service is temporarily unavailable. Continue reviewing the case records and try again later."
+        : error.message;
+      result.replaceChildren(element("p", {className: "notice error"}, guidance));
     } finally {
       submit.disabled = false;
       search.disabled = false;
@@ -441,7 +463,8 @@ function copilot(scopeId) {
     event.preventDefault();
     run("explain");
   });
-  return panel("Copilot", element("p", {className: "context"}, "Search and explanation use sources accessible within this case."), form);
+  return panel("Copilot", element("p", {className: "context"},
+    "Ask about this case or find sources. Use the case records and approval workflow to make adjustments."), form);
 }
 
 function reportFieldList(rows) {
@@ -464,7 +487,8 @@ async function incidentDetails(id, query) {
   const rows = item.items || [];
   const last = item.total_items ?? item.total ?? item.affected_count;
   const candidates = item.root_candidates || [];
-  const showPriorCredit = session.role === "ops" && item.id === "INC-42" && matches(item.status, "confirmed");
+  const showPriorCredit = session.role === "ops" && item.id === "INC-42" && matches(item.status, "confirmed")
+    && item.scope_confirmed !== false && !(item.unverified_count > 0);
   const transactions = makeTable(["Transaction", "Subscriber", "Approved", "Debited", "Credited", "Signed delta"],
     rows.map(row => [
       display(row.id ?? row.transaction_id), display(row.subscriber_token), amount(row.expected_paise),
@@ -481,7 +505,7 @@ async function incidentDetails(id, query) {
     heading(item.title || id, "Review recovery and customer impact for the incident’s current version.",
       link("All incidents", "incidents"), element("span", {}, id + " · " + item.circle + " · " + item.plan), badge(item.status)),
     item.scope_confirmed === false || item.unverified_count > 0 ?
-      element("p", {className: "notice error"}, "Closure blocked. Check source membership and " +
+      element("p", {className: "notice error"}, "Source coverage needs review. Check the affected scope and " +
         count(item.unverified_count) + " unverified transactions before using these totals.") : null,
     item.loss_acknowledged ? element("p", {className: "notice"}, "Finance accepted the unresolved loss. No recovery was booked.") : null,
     metrics(

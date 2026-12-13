@@ -26,6 +26,7 @@ jobs:
       P9_DATABASE_URL: postgresql://telecom_app:runtime-ci@127.0.0.1:5432/postgres
       P9_TEST_CHROMA_URL: http://127.0.0.1:8810
       P9_LIVE_SMOKE: '0'
+      P9_LIVE_BUSINESS: '0'
       ANONYMIZED_TELEMETRY: 'False'
     steps:
       - uses: actions/checkout@v7
@@ -36,6 +37,9 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
       - name: Check inputs and exercise the isolated simulator
         shell: bash
         run: |
@@ -45,18 +49,16 @@ jobs:
           python -B tools/check_package.py
           python -B -m compileall -q -f app tests tools eval
           sha256sum -c eval/rc1.sha256
-          python -m pip install -r requirements.lock 'psycopg[binary]==3.2.9'
+          python -m pip install -r requirements.lock -r tools/phase9_runtime.txt
           python -m pip check
           mkdir -p private/report
-          python -B tools/phase9_scan.py --app-only | tee private/report/dependencies.json
-          if grep -q '"chromadb"' private/report/dependencies.json; then
-            echo '::warning::Full-stack release blocked. The isolated test vector service has open advisories.'
-          fi
-          python -m venv "$RUNNER_TEMP/chroma"
-          "$RUNNER_TEMP/chroma/bin/python" -m pip install -r requirements-db.txt
-          mkdir -p private/report
           unset OPENAI_API_KEY
-          "$RUNNER_TEMP/chroma/bin/chroma" run --host 127.0.0.1 --port 8810 --path private/chroma >private/chroma.log 2>&1 &
+          python -B tools/phase9_chroma.py install
+          python -B tools/phase9_scan.py | tee private/report/dependencies.json
+          python -B tools/phase9_candidate.py private/report
+          python -B -m zipfile -e private/report/candidate.zip private/unpacked
+          node --test tests/test_phase9_copilot_presentation.mjs
+          python -B tools/phase9_chroma.py run --port 8810 >private/chroma.log 2>&1 &
           vector_pid=$!
           trap 'kill "$vector_pid" 2>/dev/null || true' EXIT
           curl -fsS --retry 25 --retry-connrefused --retry-delay 1 "$P9_TEST_CHROMA_URL/api/v2/heartbeat"
@@ -78,7 +80,7 @@ jobs:
           with psycopg.connect(os.environ["P9_TEST_DATABASE_URL"]) as db:
               install_snapshot(db, json.loads(Path("eval/sources.json").read_text()))
           PY
-          P9_SNAPSHOT_EXPLANATIONS=1 python -B -m uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8809 --no-access-log &
+          P9_SNAPSHOT_EXPLANATIONS=1 python -B -m uvicorn app.main:create_app --app-dir private/unpacked --factory --host 127.0.0.1 --port 8809 --no-access-log &
           api_pid=$!
           trap 'kill "$api_pid" "$vector_pid" 2>/dev/null || true' EXIT
           curl -fsS --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:8809/health
@@ -92,19 +94,30 @@ jobs:
         run: python -B .github/negative.py privacy
       - name: Verify AI rejection for three of five top-three hits
         run: python -B .github/negative.py ai
-      - name: Recheck unmodified measurements and issue review record
+      - name: Recheck unmodified measurements and stage the measured simulator archive
         shell: bash
         run: |
           set -euo pipefail
           python -B tools/phase9_gate.py private/report | tee private/report/ci.json
           test -s private/report/review.json
+          cmp private/report/candidate.zip private/report/staging/phase9.zip
+          python -B tools/check_package.py
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           mkdir -p reports
           cp private/report/{ci,review,integration,thresholds,fault,ai,dependencies}.json reports/
           echo "$GITHUB_SHA" > reports/commit.txt
-          echo 'This is simulator evidence only. No full-stack promotion.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'This is simulator evidence only. Only the simulator archive is staged.' >> "$GITHUB_STEP_SUMMARY"
           echo '### Phase 9 simulator verification' >> "$GITHUB_STEP_SUMMARY"
           echo 'All three negative controls blocked. The measured baseline passed. No deployment.' >> "$GITHUB_STEP_SUMMARY"
           cat private/report/ci.json >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain the verified simulator build on main
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase9-simulator-${{ github.sha }}
+          path: private/report/staging/phase9.zip
+          if-no-files-found: error
+          retention-days: 14
       - name: Save aggregate evidence for review
         uses: actions/upload-artifact@v4
         with:

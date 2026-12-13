@@ -1,4 +1,4 @@
-"""Local review eligibility only. Consume JUnit and actual smoke outputs. Never deploy."""
+"""Gate the exact simulator archive. Consume JUnit and actual smoke outputs. Never deploy."""
 import argparse
 import ast
 from copy import deepcopy
@@ -9,11 +9,16 @@ from pathlib import Path
 import re
 from xml.etree import ElementTree
 
+if __package__:
+    from .phase9_candidate import stage, verify
+else:
+    from phase9_candidate import stage, verify
+
 ROOT = Path(__file__).resolve().parents[1]
 GROUPS = {
-    "functional": ("test_phase9_finance", "test_phase9_data", "test_phase9_full_data", "test_phase9_monitoring"),
-    "privacy": ("test_phase9_controls", "test_phase9_privacy", "test_sinks", "test_phase9_recheck", "test_phase9_closure"),
-    "ai": ("test_phase9_copilot", "test_eval", "test_phase9_thresholds", "test_phase9_bill_snapshot"),
+    "functional": ("test_phase9_finance", "test_phase9_data", "test_phase9_full_data", "test_phase9_monitoring", "test_phase9_ledger"),
+    "privacy": ("test_phase9_controls", "test_phase9_privacy", "test_sinks", "test_phase9_recheck", "test_phase9_closure", "test_phase9_candidate"),
+    "ai": ("test_phase9_copilot", "test_eval", "test_phase9_thresholds", "test_phase9_bill_snapshot", "test_phase9_business_live"),
 }
 
 
@@ -75,15 +80,20 @@ def decide(data):
             and all(case.get("matched") for case in data["billing"]["cases"].values())
             and len(data["billing"]["cases"]) == 28,
     }
-    return [group for group in GROUPS if not checks[group] or not all(data["tests"][group].values())]
+    return [group for group in GROUPS if not checks[group]
+            or any(data["tests"][group].get(name, 0) < 1 for name in GROUPS[group])]
 
 
-def record(data, path):
+def record(data, path, *, promote=False):
     failed = decide(data)
     if failed:
         return failed
+    if promote:
+        if path.exists():
+            raise ValueError("existing record")
+        stage(path.parent / "candidate.zip", data["inputs"]["candidate.zip"])
     with path.open("x") as output:
-        json.dump({"scope": "local review only", "deployment": False, "inputs": data["inputs"]}, output)
+        json.dump({"scope": "simulator staging only" if promote else "negative control recovery", "deployment": False, "inputs": data["inputs"]}, output)
     return []
 
 
@@ -96,15 +106,21 @@ def main():
     path = args.directory
     files = {"http": "integration.json", "fault": "fault.json", "ai": "thresholds.json", "billing": "ai.json"}
     data = {key: json.loads((path / name).read_text()) for key, name in files.items()}
-    data.update(tests=inspect_tests(path / "tests.xml"), static_and_dependencies=local_checks())
-    data["inputs"] = {name: sha256((path / name).read_bytes()).hexdigest() for name in (*files.values(), "tests.xml")}
+    scan = json.loads((path / "dependencies.json").read_text())
+    clean = (scan["tracked_files"] > 0 and scan["pinned_packages"] == 29
+             and scan["active_advisories"] == [] and re.fullmatch(r"[a-f0-9]{64}", scan["rust"]["sha256"]))
+    verify(path / "candidate.zip")
+    if (path / "staging").exists():
+        raise SystemExit("fresh staging directory required")
+    data.update(tests=inspect_tests(path / "tests.xml"), static_and_dependencies=local_checks() and bool(clean))
+    data["inputs"] = {name: sha256((path / name).read_bytes()).hexdigest() for name in (*files.values(), "tests.xml", "candidate.zip", "dependencies.json")}
     data["inputs"]["source"] = sha256(b"".join(
         str(p.relative_to(ROOT)).encode() + b"\0" + sha256(p.read_bytes()).digest()
         for folder in ("app", "tests", "tools", "eval") for p in sorted((ROOT / folder).rglob("*"))
         if p.is_file() and "__pycache__" not in p.parts
     )).hexdigest()
     if args.baseline_only:
-        failed = record(data, path / "review.json")
+        failed = record(data, path / "review.json", promote=True)
         if failed:
             raise SystemExit("blocked: " + ",".join(failed))
         return
@@ -118,15 +134,15 @@ def main():
         else:
             invalid["ai"]["top3_hits"] = 3
         destination = path / (group + ".rejected.json")
-        if record(invalid, destination) != [group] or destination.exists():
+        if record(invalid, destination, promote=True) != [group] or destination.exists() or (path / "staging").exists():
             raise SystemExit("failed negative control or invalid baseline for " + group)
         if record(data, path / (group + ".corrected.json")):
             raise SystemExit("corrected evidence did not pass")
         controls[group] = {"negative": "blocked", "candidate_on_failure": False, "original_measurement": "passed"}
-    if record(data, path / "review.json"):
+    if record(data, path / "review.json", promote=True):
         raise SystemExit("review blocked")
     print(json.dumps({"controls": controls, "tests": data["tests"], "ai": data["ai"], "billing": data["billing"]["app_self_check"], "inputs": data["inputs"],
-                      "static_and_dependency_pins": "passed", "scope": "local contract only", "deployed": False}, indent=2))
+                      "static_and_dependency_pins": "passed", "scope": "simulator staging only", "deployed": False}, indent=2))
 
 
 if __name__ == "__main__":

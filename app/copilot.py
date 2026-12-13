@@ -13,6 +13,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from .business_grounding import BusinessAnswer, FIXED_INSTRUCTIONS, intent
+from .grounding import match_claim
 from .privacy import (PrivacyBoundary, PrivacyViolation, QUESTION_MAX_LENGTH)
 
 LUNA = "gpt-6-luna"
@@ -39,6 +41,16 @@ CREATE INDEX IF NOT EXISTS copilot_fts ON copilot_chunks USING gin (
 ) WHERE active;
 CREATE TABLE IF NOT EXISTS copilot_live_attempts (
     endpoint text PRIMARY KEY CHECK (endpoint IN ('embeddings', 'responses')),
+    attempted_at timestamptz NOT NULL DEFAULT now(),
+    outcome text NOT NULL DEFAULT 'attempted',
+    input_tokens integer,
+    output_tokens integer,
+    total_tokens integer,
+    status_code integer
+);
+CREATE TABLE IF NOT EXISTS copilot_business_attempts (
+    scenario text PRIMARY KEY CHECK (scenario IN ('Q2', 'Q3')),
+    endpoint text NOT NULL DEFAULT 'responses' CHECK (endpoint = 'responses'),
     attempted_at timestamptz NOT NULL DEFAULT now(),
     outcome text NOT NULL DEFAULT 'attempted',
     input_tokens integer,
@@ -95,6 +107,12 @@ MEDIATION = Evidence(
     "M9", "Mediation exception", "A synthetic rated event has no confirmed downstream posting.",
     "source", "incident",
 )
+# The fixed source catalog describes these exact transaction assignments.
+CASE_EVIDENCE_BINDING = {
+    "CASE-42": ("INC-42", "T011"),
+    "CASE-43": ("INC-43", "P8"),
+    "CASE-44": ("INC-44", "M9"),
+}
 CATALOG = {
     "INC-42": (TARIFF, DEPLOYMENT, CHARGE),
     "CASE-42": (TARIFF, CHARGE),
@@ -277,6 +295,10 @@ class Chroma:
             return ids, bool(ids)
 
 
+class GroundingMismatch(ValueError):
+    pass
+
+
 class OpenAILive:
     """A committed reservation for each approved endpoint survives worker and service restarts."""
 
@@ -284,7 +306,7 @@ class OpenAILive:
         self.connect, self.key, self.transport = connect, key, transport
         self.boundary = boundary if boundary is not None else PrivacyBoundary()
 
-    def _record(self, endpoint, outcome, status, usage=None):
+    def _record(self, endpoint, outcome, status, usage=None, *, scenario=None):
         usage = usage if isinstance(usage, dict) else {}
         input_tokens = usage.get("input_tokens", usage.get("prompt_tokens"))
         output_tokens = usage.get("output_tokens")
@@ -292,14 +314,33 @@ class OpenAILive:
         counters = (input_tokens, output_tokens, total_tokens)
         counters = tuple(value if type(value) is int and 0 <= value < 1_000_000 else None for value in counters)
         with self.connect() as conn:
-            conn.execute("""
-                UPDATE copilot_live_attempts SET outcome=%s,status_code=%s,
-                    input_tokens=%s,output_tokens=%s,total_tokens=%s WHERE endpoint=%s
-            """, (outcome, status, *counters, endpoint))
+            if scenario is None:
+                conn.execute("""
+                    UPDATE copilot_live_attempts SET outcome=%s,status_code=%s,
+                        input_tokens=%s,output_tokens=%s,total_tokens=%s WHERE endpoint=%s
+                """, (outcome, status, *counters, endpoint))
+            else:
+                conn.execute("""
+                    UPDATE copilot_business_attempts SET outcome=%s,status_code=%s,
+                        input_tokens=%s,output_tokens=%s,total_tokens=%s WHERE scenario=%s
+                """, (outcome, status, *counters, scenario))
 
-    def _call(self, endpoint, payload, validate, report):
+    def _reserve(self, endpoint, scenario):
+        with self.connect() as conn:
+            if scenario is None:
+                return conn.execute("""
+                    INSERT INTO copilot_live_attempts(endpoint) VALUES (%s)
+                    ON CONFLICT DO NOTHING RETURNING endpoint
+                """, (endpoint,)).fetchone()
+            return conn.execute("""
+                INSERT INTO copilot_business_attempts(scenario) VALUES (%s)
+                ON CONFLICT DO NOTHING RETURNING scenario
+            """, (scenario,)).fetchone()
+
+    def _call(self, endpoint, payload, validate, report, *, scenario=None, detail=lambda _: None, authorized=lambda: True):
         status = None
         response_data = None
+        reserved = False
         try:
             with httpx.Client(timeout=8.0, trust_env=False, follow_redirects=False,
                               transport=self.transport) as client:
@@ -312,13 +353,17 @@ class OpenAILive:
                     actual = json.loads(request.content)
                     self.boundary.observe("embed_chunk", actual["input"][:-1])
                     self.boundary.observe("embed_query", actual["input"][-1])
-                with self.connect() as conn:
-                    claimed = conn.execute("""
-                        INSERT INTO copilot_live_attempts(endpoint) VALUES (%s)
-                        ON CONFLICT DO NOTHING RETURNING endpoint
-                    """, (endpoint,)).fetchone()
-                if not claimed:
+                if not authorized():
+                    detail("authorization_changed")
+                    return None
+                reserved = bool(self._reserve(endpoint, scenario))
+                if not reserved:
                     report("budget_exhausted")
+                    detail("budget_exhausted")
+                    return None
+                if not authorized():
+                    self._record(endpoint, "authorization_changed", None, scenario=scenario)
+                    detail("authorization_changed")
                     return None
                 response = client.send(request)
                 status = response.status_code
@@ -330,17 +375,29 @@ class OpenAILive:
                 raise ValueError("model_mismatch")
             result = validate(response_data)
         except PrivacyViolation:
-            if status is not None:
-                self._record(endpoint, "blocked", status)
+            if reserved:
+                self._record(endpoint, "blocked", status, scenario=scenario)
             report("blocked")
+            detail("privacy_blocked")
             return None
-        except (httpx.HTTPError, KeyError, TypeError, ValueError, IndexError, AttributeError):
+        except (httpx.HTTPError, KeyError, TypeError, ValueError, IndexError, AttributeError) as exc:
+            if isinstance(exc, httpx.TimeoutException):
+                reason = "fallback_timeout"
+            elif isinstance(exc, httpx.HTTPError):
+                reason = "fallback_provider"
+            elif isinstance(exc, GroundingMismatch):
+                reason = "fallback_mismatch"
+            else:
+                reason = "fallback_invalid_response"
             usage = response_data.get("usage") if isinstance(response_data, dict) else None
-            self._record(endpoint, "failed", status, usage)
+            if reserved:
+                self._record(endpoint, reason if scenario else "failed", status, usage, scenario=scenario)
             report("unavailable")
+            detail(reason)
             return None
-        self._record(endpoint, "passed", status, response_data.get("usage"))
+        self._record(endpoint, "passed", status, response_data.get("usage"), scenario=scenario)
         report("healthy")
+        detail("verified")
         return result
 
     def embed(self, texts, *, report=lambda _: None):
@@ -402,9 +459,65 @@ class OpenAILive:
         return self._call("responses", payload, validate, report)
 
 
-def _result(status, *, answer=None, rows=(), mode="none", reason=None, dependencies=None):
-    return dict(status=status, answer=answer, citations=[row.public() for row in rows], mode=mode, reason=reason,
-                dependencies=dependencies or {})
+    def explain_business(self, scenario, answer, required, *, report, detail, authorized):
+        if scenario not in FIXED_INSTRUCTIONS or set(answer.sources) != set(required):
+            detail("fallback_invalid_response")
+            return None
+        try:
+            evidence = [{"id": key, "facts": answer.sources[key]} for key in required]
+            self.boundary.observe("tool_result", evidence)
+        except PrivacyViolation:
+            report("blocked")
+            detail("privacy_blocked")
+            return None
+        developer = (
+            "Verify the single read-only billing fact from the supplied synthetic source facts. "
+            "For a credit amount return a signed integer in paise, zero when no credit remains. "
+            "For a tariff deployment return its plan code followed by a hyphen and its version. "
+            "Cite every supplied source exactly once when answering. Use hold if insufficient. "
+            "Do not return prose or propose or execute any operation."
+        )
+        schema = {"type": "object", "additionalProperties": False, "properties": {
+            "status": {"type": "string", "enum": ["answer", "hold"]},
+            "value": {"type": ["integer", "string", "null"]},
+            "references": {"type": "array", "items": {"type": "string"}},
+        }, "required": ["status", "value", "references"]}
+        payload = {
+            "model": LUNA, "store": False, "max_output_tokens": 512,
+            "input": [{"role": "developer", "content": developer}, {"role": "user", "content": json.dumps({
+                "task": FIXED_INSTRUCTIONS[scenario], "sources": evidence,
+            }, ensure_ascii=True, separators=(",", ":"))}],
+            "text": {"format": {"type": "json_schema", "name": "synthetic_business_verification",
+                                "strict": True, "schema": schema}},
+        }
+
+        def validate(body):
+            output = [part["text"] for item in body["output"] if item["type"] == "message"
+                      for part in item["content"] if part["type"] == "output_text"]
+            if len(output) != 1:
+                raise ValueError("missing_structured_model_response")
+            proposal = json.loads(output[0])
+            if not isinstance(proposal, dict) or set(proposal) != {"status", "value", "references"}:
+                raise ValueError("invalid_structured_model_response")
+            if proposal["status"] != "answer":
+                raise GroundingMismatch("model_did_not_confirm")
+            matched = match_claim(answer.value, required, proposal["value"], proposal["references"])
+            if matched in ("invalid_authority", "invalid_response"):
+                raise ValueError("unusable_model_claim")
+            if matched != "verified":
+                raise GroundingMismatch("model_value_or_references_mismatch")
+            return True
+
+        return self._call("responses", payload, validate, report, scenario=scenario, detail=detail,
+                          authorized=authorized)
+
+
+def _result(status, *, answer=None, rows=(), mode="none", reason=None, dependencies=None, llm_verification=None):
+    result = dict(status=status, answer=answer, citations=[row.public() for row in rows], mode=mode, reason=reason,
+                  dependencies=dependencies or {})
+    if llm_verification is not None:
+        result["llm_verification"] = llm_verification
+    return result
 
 
 def _facts(scope, question):
@@ -438,16 +551,21 @@ def _facts(scope, question):
 
 
 def _rupees(paise):
-    whole, cents = divmod(int(paise), 100)
-    return f"INR {whole:,}.{cents:02d}"
+    amount = int(paise)
+    whole, cents = divmod(abs(amount), 100)
+    sign = "-" if amount < 0 else ""
+    return f"INR {sign}{whole:,}.{cents:02d}"
 
 
 def _duplicate_facts(cursor):
     """Read verified OCS postings and recharge for the synthetic billing example."""
     return cursor.execute("""
-        SELECT t.expected_paise, t.actual_paise, t.initial_credit_paise, t.opening_paise,
+        SELECT f.expected_paise::bigint,
+               (SELECT coalesce(sum(o.amount_paise),0)::bigint FROM ocs_postings AS o
+                    WHERE o.transaction_id=t.id AND o.kind='debit'),
+               f.prior_credit_paise::bigint, t.opening_paise,
                (SELECT count(*) FROM ocs_postings AS o WHERE o.transaction_id=t.id
-                    AND o.kind='debit' AND o.amount_paise=t.expected_paise),
+                    AND o.kind='debit' AND o.amount_paise=f.expected_paise),
                (SELECT coalesce(sum(o.amount_paise),0) FROM ocs_postings AS o
                     WHERE o.transaction_id=t.id AND o.kind='cancel'),
                (SELECT coalesce(sum(s.credit_paise),0) FROM simulator_postings AS s
@@ -455,16 +573,17 @@ def _duplicate_facts(cursor):
                (SELECT r.amount_paise FROM recharges AS r
                     WHERE r.subscriber_token=t.subscriber_token AND r.posted_at<=t.occurred_at
                     ORDER BY r.posted_at DESC LIMIT 1)
-        FROM transactions AS t WHERE t.id='P8' AND t.incident_id='INC-43'
+        FROM transactions AS t JOIN evidenced_source_assessment f ON t.id=f.id
+        WHERE t.id='P8' AND t.incident_id='INC-43' AND f.actual_paise IS NOT NULL
     """).fetchone()
 
 
 def _effective_tariff(cursor):
     """Compare the approved tariff, active deployment and charge at original event time."""
     results = cursor.execute("""
-        SELECT t.expected_paise,t.actual_paise,t.approved_version,t.deployed_version,
+        SELECT f.expected_paise::bigint,f.actual_paise::bigint,f.approved_version,t.deployed_version,
                a.paise_per_unit,d.paise_per_unit,d.activated_at
-        FROM transactions AS t
+        FROM transactions AS t JOIN evidenced_source_assessment f ON t.id=f.id
           JOIN tariffs AS a ON a.plan=t.plan AND a.circle=t.circle
             AND t.occurred_at>=a.valid_from AND t.occurred_at<a.valid_to
           JOIN deployments AS d ON d.plan=t.plan AND d.circle=t.circle AND d.version=t.deployed_version
@@ -477,7 +596,7 @@ def _effective_tariff(cursor):
     return results[0]
 
 
-def _case_answer(cursor, scope, question, template):
+def _case_answer(cursor, scope, question, template, *, scenario=None):
     lowered = question.casefold()
     if scope in {"INC-42", "CASE-42"}:
         tariff = _effective_tariff(cursor)
@@ -493,7 +612,7 @@ def _case_answer(cursor, scope, question, template):
             changes = cursor.execute("""
                 SELECT d.plan,d.version,d.activated_at,d.source_ref
                 FROM deployments AS d JOIN incidents AS i ON d.circle=i.circle AND d.plan=i.plan
-                WHERE i.id='INC-42' AND d.activated_at > i.occurred_at - interval '7 days'
+                WHERE i.id='INC-42' AND d.activated_at > i.cutoff_at - interval '7 days'
                   AND d.activated_at <= i.cutoff_at ORDER BY d.activated_at,d.id
             """).fetchall()
             if len(changes) != 1 or changes[0][3] != DEPLOYMENT.citation or changes[0][2] != tariff[-1]:
@@ -501,34 +620,68 @@ def _case_answer(cursor, scope, question, template):
             plan, version, changed_at, _ = changes[0]
             if (plan, version) != ("R200", "v4"):
                 return None
-            return (
+            text = (
                 f"{plan} {version} is the candidate tariff change for this incident. "
                 f"It was activated at {changed_at:%Y-%m-%d %H:%M:%S %Z}. "
                 "The approved v3 price was INR 200 per roaming day and the sample posted INR 250."
             )
+            if scenario == "Q3":
+                return BusinessAnswer(text, plan + "-" + version, {
+                    DEPLOYMENT.citation: {"plan": plan, "version": version, "paise_per_day": deployed_amount,
+                                          "activated_before_event_and_within_cutoff": True},
+                    TARIFF.citation: {"plan": plan, "approved_version": expected_v,
+                                      "paise_per_day": approved_amount},
+                    CHARGE.citation: {"roaming_days": 1, "posted_debit_paise": posted},
+                })
+            return text
     if scope in {"INC-43", "CASE-43"}:
         facts = _duplicate_facts(cursor)
         if facts is None:
             return None
         expected, debits, opening_credit, opening_balance, copies, cancelled, simulator_credit, recharge = facts
-        if expected <= 0 or debits != 2 * expected or copies != 2 or recharge != opening_balance:
+        if (expected is None or opening_credit is None or expected <= 0 or debits != 2 * expected
+                or copies != 2 or recharge != opening_balance):
             return None
         if (expected, debits) != (19_900, 39_800):
             return None
         outstanding = debits - expected - cancelled - opening_credit - simulator_credit
         if outstanding > 0:
-            return (
+            text = (
                 f"The original ledger confirms two {_rupees(expected)} debits for one purchase. "
                 f"The verified recharge was {_rupees(recharge)}. "
                 f"The remaining excess is {_rupees(outstanding)} and can be proposed for approval."
             )
-        if outstanding == 0:
-            return (
+        elif outstanding == 0:
+            text = (
                 f"The original ledger confirms two {_rupees(expected)} debits for one purchase. "
                 "The verified offset has already settled the excess. No additional credit is due."
             )
-        return None
+        else:
+            return None
+        return BusinessAnswer(text, int(outstanding), {
+            DUPLICATE_POLICY.citation: {"per_confirmed_purchase_paise": expected},
+            DUPLICATE_POSTING.citation: {"confirmed_purchases": 1, "debit_count": copies,
+                                        "total_debit_paise": debits, "cancelled_paise": int(cancelled),
+                                        "prior_credit_net_paise": int(opening_credit + simulator_credit)},
+        })
     return template
+
+
+def _response_citations(answer, by_reference, needed):
+    rows = []
+    for key in needed:
+        row = by_reference[key]
+        if key == DUPLICATE_POSTING.citation and isinstance(answer, BusinessAnswer):
+            facts = answer.sources[key]
+            excerpt = (
+                f"Original debits total {_rupees(facts['total_debit_paise'])}. "
+                f"Cancellations total {_rupees(facts['cancelled_paise'])}. "
+                f"Net posted credits total {_rupees(facts['prior_credit_net_paise'])}. "
+                f"The remaining excess is {_rupees(answer.value)}."
+            )
+            row = Evidence(row.citation, row.title, excerpt, "current-ledger", row.section)
+        rows.append(row)
+    return rows
 
 
 def _combine_ranks(fts, vector):
@@ -540,8 +693,9 @@ def _combine_ranks(fts, vector):
 
 
 class Copilot:
-    def __init__(self, connect, vector=None, model=None, *, boundary=None):
+    def __init__(self, connect, vector=None, model=None, *, boundary=None, business_model=None):
         self.connect, self.vector, self.model = connect, vector, model
+        self.business_model = business_model
         self.boundary = boundary if boundary is not None else PrivacyBoundary()
 
     @classmethod
@@ -551,10 +705,17 @@ class Copilot:
         vector = Chroma(chroma_url, boundary=boundary) if chroma_url else None
         key = os.environ.get("OPENAI_API_KEY")
         approved_url = os.environ.get("OPENAI_BASE_URL", OPENAI_API).rstrip("/") == OPENAI_API
+        smoke_enabled = os.environ.get("P9_LIVE_SMOKE") == "1"
+        business_enabled = os.environ.get("P9_LIVE_BUSINESS") == "1"
+        if smoke_enabled and business_enabled:
+            raise ValueError("live_modes_are_exclusive")
         model = OpenAILive(connect, key, boundary=boundary) if (
-            os.environ.get("P9_LIVE_SMOKE") == "1" and key and approved_url and vector is not None
+            smoke_enabled and key and approved_url and vector is not None
         ) else None
-        return cls(connect, vector, model, boundary=boundary)
+        business_model = OpenAILive(connect, key, boundary=boundary) if (
+            business_enabled and key and approved_url
+        ) else None
+        return cls(connect, vector, model, boundary=boundary, business_model=business_model)
 
     def _catalog(self, scope, sections, question):
         from psycopg.rows import tuple_row
@@ -590,11 +751,11 @@ class Copilot:
                 """, (scope, list(allowed), terms, terms)).fetchall()
         return allowed, [row[0] for row in separated], False
 
-    def _business_answer(self, scope, question, template):
+    def _business_answer(self, scope, question, template, *, scenario=None):
         from psycopg.rows import tuple_row
 
         with self.connect() as conn, conn.cursor(row_factory=tuple_row) as cursor:
-            return _case_answer(cursor, scope, question, template)
+            return _case_answer(cursor, scope, question, template, scenario=scenario)
 
     def _refused(self, scope, question, authorized, sections):
         if not authorized():
@@ -608,7 +769,7 @@ class Copilot:
     def _dependencies(self):
         return {
             "vector_search": "not_attempted" if self.vector is not None else "not_configured",
-            "llm": "not_attempted" if self.model is not None else "not_configured",
+            "llm": "not_attempted" if self.model is not None or self.business_model is not None else "not_configured",
             "embedding": "not_attempted" if self.model is not None else "not_configured",
         }
 
@@ -616,7 +777,7 @@ class Copilot:
         result = _result(status, dependencies=dependencies, **fields)
         try:
             self.boundary.observe("final_ui", result,
-                                  allowed_fields=("status", "answer", "citations", "mode", "reason", "dependencies"))
+                                  allowed_fields=("status", "answer", "citations", "mode", "reason", "dependencies", "llm_verification"))
         except PrivacyViolation:
             dependencies["sensitive_data"] = "unavailable"
             result = _result("hold", reason="privacy_boundary_blocked", dependencies=dependencies)
@@ -716,7 +877,9 @@ class Copilot:
         needed, effective_answer = _facts(scope_id, question)
         if not needed:
             return self._result(dependencies, "hold", reason="question_requires_review")
-        answer = self._business_answer(scope_id, question, effective_answer)
+        scenario = intent(scope_id, question) if self.business_model is not None else None
+        answer_options = {"scenario": scenario} if scenario else {}
+        answer = self._business_answer(scope_id, question, effective_answer, **answer_options)
         if answer is None:
             return self._result(dependencies, "hold", reason="business_evidence_missing_or_inconsistent")
         if not authorized():
@@ -736,20 +899,38 @@ class Copilot:
                 report=lambda state: dependencies.update(llm=state)
             )
         )
+        detail = {}
+        if scenario and isinstance(answer, BusinessAnswer):
+            # Reopen both source stores immediately before the outbound boundary.
+            def source_authorized():
+                if not authorized():
+                    return False
+                before, _, failed = self._catalog(scope_id, use_sections, question)
+                return (not failed and before == snapshot
+                        and self._business_answer(scope_id, question, effective_answer, **answer_options) == answer
+                        and authorized())
+
+            self.business_model.explain_business(
+                scenario, answer, needed, authorized=source_authorized,
+                report=lambda state: dependencies.update(llm=state),
+                detail=lambda state: detail.update(llm_verification=state),
+            )
         if dependencies["llm"] == "blocked":
             dependencies["sensitive_data"] = "unavailable"
-            return self._result(dependencies, "hold", reason="privacy_boundary_blocked")
+            return self._result(dependencies, "hold", reason="privacy_boundary_blocked", **detail)
         current, _, invalid = self._catalog(scope_id, use_sections, question)
         if not authorized():
             return self._result(dependencies, "denied", reason="scope_denied")
-        current_answer = self._business_answer(scope_id, question, effective_answer)
+        current_answer = self._business_answer(scope_id, question, effective_answer, **answer_options)
         if not authorized():
             return self._result(dependencies, "denied", reason="scope_denied")
         if invalid or current != snapshot or current_answer != answer:
             return self._result(dependencies, "hold", reason="evidence_changed")
-        if live_answer:
+        if detail.get("llm_verification") == "verified":
+            outcome = "luna_grounded"
+        elif live_answer:
             outcome = "luna_and_live_vectors" if live_vectors else "luna_and_fts"
         else:
             outcome = "template_" + mode
-        return self._result(dependencies, "answer", answer=answer, rows=[by_reference[key] for key in needed],
-                       mode=outcome)
+        return self._result(dependencies, "answer", answer=answer.text if isinstance(answer, BusinessAnswer) else answer,
+                            rows=_response_citations(answer, by_reference, needed), mode=outcome, **detail)
