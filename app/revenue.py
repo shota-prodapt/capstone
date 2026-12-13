@@ -3,6 +3,7 @@ from uuid import UUID, uuid4
 
 from psycopg.types.json import Jsonb
 
+from .additional_controls import comparison
 from .data import assess_incident
 from .finance import (
     lock_wallets, loss_manifest, reconciliation_digest, replay_control, require_scope,
@@ -25,7 +26,7 @@ SELECT t.id,t.subscriber_token,f.approved_version,t.deployed_version,t.occurred_
        b.balance_paise AS simulator_balance_paise, b.version AS balance_version,
        EXISTS(SELECT 1 FROM correlated_alarms a WHERE a.transaction_id=t.id AND a.incident_id=s.incident_id) AS alarmed
 FROM finance_scope_transactions s JOIN transactions t ON t.id=s.transaction_id
-JOIN source_assessment f ON f.id=t.id LEFT JOIN LATERAL (
+JOIN evidenced_source_assessment f ON f.id=t.id LEFT JOIN LATERAL (
     SELECT sum(credit_paise) credit, max(id) version FROM simulator_postings WHERE transaction_id=t.id
 ) p ON true
 LEFT JOIN simulator_balances b ON b.transaction_id=t.id
@@ -110,6 +111,7 @@ def summary(conn, incident, rows=None):
         "cause": incident["cause"] if incident["status"].upper() != "INVESTIGATING" else "pending confirmation",
         "alarm_count": alarm_count,
         "affected_count": len({row["subscriber_token"] for row in affected}),
+        "comparison_controls": comparison(conn, scope) if scope in {"INC-45", "INC-46"} else [],
         "silent_count": sum(not row["alarmed"] for row in affected),
         "unverified_count": sum(row["delta_paise"] is None for row in rows),
         "outstanding_paise": sum(max(0, row["delta_paise"]) for row in verified(rows)),

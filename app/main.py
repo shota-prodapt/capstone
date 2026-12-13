@@ -275,14 +275,18 @@ def create_app(*, boundary=None):
                     raise RequestError(409, "subscriber_balance_mismatch")
             result = jsonable_encoder(change(conn, user, fields, state))
             if action == "assessment.run":
+                monitor.complete_usage(conn, fields["batch_id"], result, request.state.correlation)
                 monitor.link(conn, request.state.correlation, fields["batch_id"], *(i["incident_id"] for i in result["incidents"] if i))
             elif action == "source.intake":
+                monitor.enqueue_usage(conn, result["id"], request.state.correlation)
                 monitor.link(conn, request.state.correlation, result["id"])
             elif action.startswith("adjustment.") and isinstance(state, tuple):
                 monitor.link(conn, request.state.correlation, state[0]["incident_id"])
             else:
                 monitor.link(conn, request.state.correlation, scope)
             audit(conn, user["username"], action, scope, "ok", request.state.correlation)
+            if action == "adjustment.execute" and result.get("kind") == "reverse":
+                audit(conn, user["username"], "adjustment.reverse", scope, result["status"], request.state.correlation)
             conn.execute("INSERT INTO action_receipts VALUES (%s,%s,%s,%s,%s,%s)",
                          (user["username"], route, key, req_hash, Jsonb(result), status))
             return JSONResponse(visible_result(conn, user, action, result), status_code=status)
@@ -514,7 +518,17 @@ def create_app(*, boundary=None):
             return revenue.execute(conn, row, incident, user, fields, batch_size=fields.get("batch_size"))
         return mutate(request, "adjustment.execute", body, access, change)
 
+    snapshot_mode = os.getenv("P9_SNAPSHOT_EXPLANATIONS") == "1"
+
     def copilot_scope(conn, scope, user):
+        if scope.startswith("BILL-"):
+            if not snapshot_mode:
+                raise RequestError(404, "scope_not_found")
+            from .bill_snapshot import snapshot_scope
+            grant = snapshot_scope(conn, scope)
+            if not grant or grant["owner"] != user["username"] or grant["role"] != user["role"] or not revenue.in_region(user, grant["circle"]):
+                raise RequestError(403, "scope_denied")
+            return ("bill_snapshot",)
         role = user["role"]
         if role == "partner":
             if scope != "INC-45":
@@ -539,9 +553,14 @@ def create_app(*, boundary=None):
             if not SAFE_ID.fullmatch(request.headers.get("idempotency-key", "")):
                 raise RequestError(422, "idempotency_key_required")
             sections = copilot_scope(conn, scope, user)
+            if sections == ("bill_snapshot",) and method != "explain":
+                raise RequestError(403, "scope_denied")
             if monitor.blocked(conn, "sensitive_data"):
                 raise RequestError(403, "copilot_suspended")
-            monitor.link(conn, request.state.correlation, scope)
+            if scope.startswith("CASE-"):
+                monitor.link(conn, request.state.correlation, scope, scoped_case(conn, scope, user)["incident_id"])
+            else:
+                monitor.link(conn, request.state.correlation, scope)
             audit(conn, user["username"], "copilot." + method, scope, "started", request.state.correlation)
 
         def authorized():
@@ -554,11 +573,15 @@ def create_app(*, boundary=None):
             except (RequestError, psycopg.Error):
                 return False
 
-        handler = copilot.search if method == "search" else copilot.explain
-        result = handler(scope, query, authorized=authorized, use_sections=sections)
+        if sections == ("bill_snapshot",):
+            from .bill_snapshot import explain_snapshot
+            result = explain_snapshot(connect, scope, query, authorized=authorized, boundary=boundary)
+        else:
+            handler = copilot.search if method == "search" else copilot.explain
+            result = handler(scope, query, authorized=authorized, use_sections=sections)
         with connect() as conn:
             current = user_for(conn, request, lock=True)
-            if copilot_scope(conn, scope, current) != sections:
+            if current["generation"] != user["generation"] or copilot_scope(conn, scope, current) != sections:
                 raise RequestError(403, "scope_denied")
             if monitor.blocked(conn, "sensitive_data"):
                 raise RequestError(403, "copilot_suspended")
@@ -652,6 +675,7 @@ def create_app(*, boundary=None):
             require_role(user, "ops", "finance", "security")
             role = user["role"]
             if role == "ops":
+                monitor.observe_usage(conn, boundary, request.state.correlation)
                 monitor.retry_notifications(conn, boundary)
                 monitor.posting_barrier(conn)
                 ok = monitor.balances_ok(conn)
@@ -673,19 +697,17 @@ def create_app(*, boundary=None):
                     ARRAY(SELECT flow FROM operation_links l WHERE l.correlation=e.correlation ORDER BY flow) AS flows
                 FROM audit_events e ORDER BY seq DESC LIMIT 60
             """).fetchall()
-            outstanding = sum(revenue.summary(conn, row)["outstanding_paise"] for row in conn.execute("SELECT * FROM incidents").fetchall())
             attempts = conn.execute("SELECT endpoint,outcome,input_tokens,output_tokens,total_tokens FROM copilot_live_attempts").fetchall()
+            extra = monitor.metrics(conn, attempts)
+            dependencies = monitor.dependencies(conn)
         with observe_lock:
             current = list(observations)
-        durations = sorted(row["duration_ms"] for row in current)
-        return guarded_ops({"metrics": {"requests": len(current), "errors": sum(entry["status"] >= 500 for entry in current),
-                            "p95_ms": durations[max(0, (95 * len(durations) + 99) // 100 - 1)] if durations else None,
-                            "outstanding_paise": outstanding, "ai_requests": len(attempts),
-                            "ai_tokens": sum(item["total_tokens"] or 0 for item in attempts), "ai_cost": None},
+        return guarded_ops({"metrics": {**extra, **monitor.http_metrics(current)},
+                "dependencies": dependencies,
                 "audit": events, "alerts": alerts})
 
     def guarded_ops(payload):
-        boundary.observe("s5", jsonable_encoder(payload), allowed_fields=("metrics", "audit", "alerts"))
+        boundary.observe("s5", jsonable_encoder(payload), allowed_fields=("metrics", "audit", "alerts", "dependencies"))
         return payload
 
     return app

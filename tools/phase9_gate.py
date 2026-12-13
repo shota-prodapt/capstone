@@ -11,9 +11,9 @@ from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
 GROUPS = {
-    "functional": ("test_phase9_finance", "test_phase9_data"),
-    "privacy": ("test_phase9_controls", "test_phase9_privacy", "test_sinks", "test_phase9_recheck"),
-    "ai": ("test_phase9_copilot", "test_eval", "test_phase9_thresholds"),
+    "functional": ("test_phase9_finance", "test_phase9_data", "test_phase9_full_data", "test_phase9_monitoring"),
+    "privacy": ("test_phase9_controls", "test_phase9_privacy", "test_sinks", "test_phase9_recheck", "test_phase9_closure"),
+    "ai": ("test_phase9_copilot", "test_eval", "test_phase9_thresholds", "test_phase9_bill_snapshot"),
 }
 
 
@@ -51,6 +51,7 @@ def inspect_tests(path):
 def decide(data):
     report, fault = data["http"], data["fault"]
     bulk = report["incidents"]["INC-42"]
+    billing = data["billing"]["app_self_check"]
     checks = {
         "functional": bulk["all_individual_deltas_zero"] is True and bulk["reconciled_tx"] == 100
             and bulk["posted_paise"] == 448000 and report["controls"]["duplicate_postings"] == 0
@@ -67,7 +68,12 @@ def decide(data):
         "ai": {"R200.p2","C07.change","T011"} <= set(report["controls"]["q3_citations"])
             and {"D199.p3","P8"} <= set(report["incidents"]["INC-43"]["q2_citations"])
             and data["ai"]["cases"] == 5 and data["ai"]["top3_hits"] * 100 >= data["ai"]["cases"] * 70
-            and 0 <= data["ai"]["worst_error_pct"] <= 10 and data["ai"]["min_alarms"] >= 100,
+            and 0 <= data["ai"]["worst_error_pct"] <= 10 and data["ai"]["min_alarms"] >= 100
+            and billing["answer"]["total"] == 20 and 18 <= billing["answer"]["matched"] <= 20
+            and billing["hold"] == {"total": 5, "matched": 5}
+            and billing["deny"] == {"total": 3, "matched": 3}
+            and all(case.get("matched") for case in data["billing"]["cases"].values())
+            and len(data["billing"]["cases"]) == 28,
     }
     return [group for group in GROUPS if not checks[group] or not all(data["tests"][group].values())]
 
@@ -88,7 +94,7 @@ def main():
                         help="Check the supplied measurements without running the internal controls.")
     args = parser.parse_args()
     path = args.directory
-    files = {"http": "integration.json", "fault": "fault.json", "ai": "thresholds.json"}
+    files = {"http": "integration.json", "fault": "fault.json", "ai": "thresholds.json", "billing": "ai.json"}
     data = {key: json.loads((path / name).read_text()) for key, name in files.items()}
     data.update(tests=inspect_tests(path / "tests.xml"), static_and_dependencies=local_checks())
     data["inputs"] = {name: sha256((path / name).read_bytes()).hexdigest() for name in (*files.values(), "tests.xml")}
@@ -119,7 +125,7 @@ def main():
         controls[group] = {"negative": "blocked", "candidate_on_failure": False, "original_measurement": "passed"}
     if record(data, path / "review.json"):
         raise SystemExit("review blocked")
-    print(json.dumps({"controls": controls, "tests": data["tests"], "ai": data["ai"], "inputs": data["inputs"],
+    print(json.dumps({"controls": controls, "tests": data["tests"], "ai": data["ai"], "billing": data["billing"]["app_self_check"], "inputs": data["inputs"],
                       "static_and_dependency_pins": "passed", "scope": "local contract only", "deployed": False}, indent=2))
 
 

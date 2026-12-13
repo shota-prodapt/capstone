@@ -8,14 +8,15 @@ from psycopg.conninfo import make_conninfo
 
 from .bootstrap import initialize
 
-READ_ONLY = ("incidents", "staff", "transactions", "tariffs", "deployments", "subscribers", "ocs_postings",
+READ_ONLY = ("evidenced_source_assessment", "additional_control_results", "ops_complaint_totals", "bill_snapshot_cases", "bill_snapshot_sources",
+             "incidents", "staff", "transactions", "tariffs", "deployments", "subscribers", "ocs_postings",
              "recharges", "alarms", "bill_cases", "mediation_events", "source_assessment",
              "copilot_chunks", "copilot_complaint_intents", "finance_scope_transactions", "correlated_alarms", "case_access")
-READ_INSERT = ("adjustments", "action_receipts", "audit_events", "simulator_postings", "adjustment_items", "decisions",
+READ_INSERT = ("usage_detection_events", "adjustments", "action_receipts", "audit_events", "simulator_postings", "adjustment_items", "decisions",
                "staged_source_records", "source_quarantine", "assessment_runs", "simulator_releases", "recovery_checks", "alert_outbox",
                "finance_recovery_evidence", "finance_replay_postings", "finance_loss_decisions",
                "source_batch_records", "operation_links", "alert_delivery")
-READ_INSERT_UPDATE = ("incident_work", "source_batches", "copilot_live_attempts", "service_alerts", "simulator_balances", "subscriber_wallets", "dependency_health")
+READ_INSERT_UPDATE = ("usage_stream_jobs", "incident_work", "source_batches", "copilot_live_attempts", "service_alerts", "simulator_balances", "subscriber_wallets", "dependency_health")
 
 
 def create_private(path, content):
@@ -58,7 +59,7 @@ def provision(socket, runtime_dir):
         if not conn.execute("SELECT 1 FROM pg_roles WHERE rolname='telecom_app'").fetchone():
             conn.execute("CREATE ROLE telecom_app LOGIN")
     admin = make_conninfo(**options, user="p9admin", dbname="telecom_p9")
-    stats = initialize(admin, Path("private/accounts.json"))
+    stats = initialize(admin, Path(os.environ.get("P9_ACCOUNTS_FILE", "private/accounts.json")))
     with psycopg.connect(admin) as conn:
         grant_runtime(conn)
     create_private(runtime_dir / "runtime.dsn", make_conninfo(**options, user="telecom_app", dbname="telecom_p9").encode())

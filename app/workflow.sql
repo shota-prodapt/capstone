@@ -1,6 +1,6 @@
 CREATE TABLE IF NOT EXISTS staff (
     username text PRIMARY KEY,
-    role text NOT NULL CHECK (role IN ('ra','ops','finance','care','security','partner')),
+    role text NOT NULL CHECK (role IN ('ra','ops','finance','care','security','partner','retail')),
     circle text,
     active boolean NOT NULL DEFAULT true,
     generation integer NOT NULL DEFAULT 1,

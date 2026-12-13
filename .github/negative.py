@@ -15,7 +15,7 @@ group = sys.argv[1]
 name, keys, value = choices[group]
 with TemporaryDirectory() as directory:
     path = Path(directory)
-    for file in ("tests.xml", "integration.json", "fault.json", "thresholds.json"):
+    for file in ("tests.xml", "ai.json", "integration.json", "fault.json", "thresholds.json"):
         shutil.copyfile(Path("private/report") / file, path / file)
     target = path / name
     data = json.loads(target.read_text())

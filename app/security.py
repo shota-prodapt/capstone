@@ -13,6 +13,8 @@ STAFF = {
     "agent": ("care", "C07"),
     "security": ("security", None),
     "partner": ("partner", None),
+    "retail": ("retail", None),
+    "agent_c08": ("care", "C08"),
 }
 SAFE_ID = re.compile(r"[a-zA-Z0-9:_-]{1,80}\Z")
 SENSITIVE = re.compile(r"(?i)(?:\b(?:sk-[a-z0-9_-]{8,}|TESTACC\w+|TESTKYC\w+|TestName\w+|TestStreet\w+|TESTCELL\w+|fake-only-[a-z0-9_-]+)\b|(?<![A-Za-z])\d{10,}|\b[^\s@]+@[^\s@]+\.\w+)")

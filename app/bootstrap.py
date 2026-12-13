@@ -32,6 +32,8 @@ def initialize(dsn, accounts_file):
         install(conn)
         conn.execute((ROOT / "workflow.sql").read_text())
         conn.execute((ROOT / "ops.sql").read_text())
+        from .bill_snapshot import install_snapshot
+        install_snapshot(conn, None)
         stats = seed(conn)
         conn.execute("""
             INSERT INTO simulator_balances(transaction_id,balance_paise)

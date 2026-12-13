@@ -19,6 +19,7 @@ from psycopg.types.json import Jsonb
 from pypdf import PdfReader
 from pypdf.errors import PyPdfError
 
+from . import additional_controls
 from .public_profiles import AGGREGATES, stage_profiles
 
 
@@ -27,7 +28,7 @@ logging.getLogger("pypdf").setLevel(logging.CRITICAL + 1)
 
 
 SCHEMA = Path(__file__).with_name("schema.sql")
-SEED_VERSION = "phase9-synthetic-v3"
+SEED_VERSION = "phase9-synthetic-v4"
 SEED_LOCK = 8926409
 FIELDS = (
     "record_id", "subscriber_token", "service", "start_time", "arrival_time",
@@ -35,6 +36,7 @@ FIELDS = (
     "rated_amount_paise", "correlation_id",
 )
 WIDTHS = (6, 24, 8, 20, 20, 6, 4, 6, 6, 10, 12)
+FULL_DATA_WIDTHS = (18, 24, 8, 20, 20, 8, 8, 12, 6, 14, 12)
 FORMATS = {
     "usage": {".csv", ".fw"},
     "recharge": {".json"},
@@ -54,6 +56,7 @@ SOURCE_TOTALS = {
 
 def install(conn):
     conn.execute(SCHEMA.read_text(encoding="utf-8"))
+    conn.execute(additional_controls.SCHEMA)
 
 
 def seed(conn):
@@ -66,7 +69,7 @@ def seed(conn):
         if marker["sha256"] != expected:
             raise ValueError("seed_upgrade_requires_fresh_simulator")
         return False
-    if conn.execute("SELECT 1 FROM source_batches WHERE id IN ('phase9-synthetic-v1','phase9-synthetic-v2')").fetchone():
+    if conn.execute("SELECT 1 FROM source_batches WHERE id IN ('phase9-synthetic-v1','phase9-synthetic-v2','phase9-synthetic-v3')").fetchone():
         raise ValueError("seed_upgrade_requires_fresh_simulator")
     stage_profiles(conn)
     generated = {"marker": 0, **SOURCE_TOTALS}
@@ -281,10 +284,16 @@ def seed(conn):
             'Synthetic tariff reference for plan X'||i||'.','X'||i,'v1','seed:tariff_documents'
         FROM generate_series(7,30) AS i;
 
+        INSERT INTO tariffs
+        SELECT 'X'||i,'C01','v1',100+i,'message','2026-12-01 00:00:00+00',
+            '2027-01-01 00:00:00+00','TARIFF-'||i
+        FROM generate_series(7,30) AS i;
+
         INSERT INTO bill_cases VALUES ('CASE-42','INC-42','T011','care'),
             ('CASE-43','INC-43','P8','care'),('CASE-44','INC-44','M9','care')
         """
     )
+    conn.execute(additional_controls.SEED)
     actual = conn.execute(
         """
         SELECT (SELECT count(*) FROM subscribers) AS subscribers,
@@ -359,7 +368,8 @@ def _usage(row, *, circle=None, token_key=None):
         raw["cell_cluster"] = coarsen_cell(raw["cell_cluster"], circle or "")
     else:
         _identifier(raw["cell_cluster"], COARSE_CELL)
-    units = {"voice": {"sec", "min"}, "sms": {"msg"}, "data": {"kb", "mb"}, "roaming": {"day"}}
+    units = {"voice": {"sec", "min", "event"}, "sms": {"msg", "message"},
+             "data": {"kb", "mb", "event"}, "roaming": {"day"}, "purchase": {"purchase"}}
     if raw["unit"] not in units.get(raw["service"], set()):
         raise ValueError("invalid_service_unit")
     for field in ("start_time", "arrival_time"):
@@ -420,8 +430,8 @@ def _tariff(page, number, file_hash):
         raise ValueError("invalid_tariff_page") from None
     # Project only typed tariff facts. Arbitrary PDF prose never enters staging.
     clause = re.fullmatch(
-        r"([A-Z][A-Z0-9]{1,5}) (v[0-9]{1,4}) \| (Roaming day pass|Voice minute|SMS message|Data megabyte)"
-        r" \| INR ([0-9]{1,8})\.([0-9]{2}) per (day|minute|message|megabyte)", text,
+        r"([A-Z][A-Z0-9]{1,5}) (v[0-9]{1,4}) \| (Roaming day pass|Voice minute|SMS message|Data megabyte|Plan purchase|Rated event)"
+        r" \| INR ([0-9]{1,8})\.([0-9]{2}) per (day|minute|message|megabyte|purchase|event)", text,
     )
     cover = re.fullmatch(
         r"Synthetic tariff ([A-Z][A-Z0-9]{1,5}) \| (C[0-9]{2}) \| Effective ([0-9]{2} [A-Z][a-z]{2} [0-9]{4}) IST", text,
@@ -465,11 +475,12 @@ def _source_rows(source, extension, content):
 
 
 def _fixed_width(line):
-    if len(line) != sum(WIDTHS):
+    widths = {sum(WIDTHS): WIDTHS, sum(FULL_DATA_WIDTHS): FULL_DATA_WIDTHS}.get(len(line))
+    if widths is None:
         raise ValueError("invalid_fixed_width")
     fields = {}
     offset = 0
-    for field, width in zip(FIELDS, WIDTHS):
+    for field, width in zip(FIELDS, widths, strict=True):
         fields[field] = line[offset:offset + width].strip()
         offset += width
     return fields
@@ -595,7 +606,7 @@ def assess_incident(conn, incident_id):
             coalesce(sum(greatest(actual_paise-expected_paise-prior_credit_paise,0))
                 FILTER(WHERE actual_paise IS NOT NULL AND expected_paise IS NOT NULL),0) AS refundable_paise,
             count(*) FILTER(WHERE actual_paise IS NULL OR expected_paise IS NULL) AS unverified
-        FROM source_assessment a JOIN finance_scope_transactions f ON f.transaction_id=a.id
+        FROM evidenced_source_assessment a JOIN finance_scope_transactions f ON f.transaction_id=a.id
         WHERE f.incident_id=%s AND NOT f.is_control
         """,
         (incident_id,),
@@ -618,7 +629,7 @@ def assess_incident(conn, incident_id):
                 AS partner_gap,
             count(*) FILTER(WHERE a.actual_paise < a.expected_paise AND a.source_status='ineligible_free')
                 AS fraud
-        FROM source_assessment a JOIN finance_scope_transactions f ON f.transaction_id=a.id
+        FROM evidenced_source_assessment a JOIN finance_scope_transactions f ON f.transaction_id=a.id
         WHERE f.incident_id=%s AND NOT f.is_control
         """,
         (incident_id,),
@@ -629,19 +640,24 @@ def assess_incident(conn, incident_id):
     ).fetchone()
     non_affected = conn.execute(
         """
-        SELECT count(*) AS count FROM source_assessment
+        SELECT count(*) AS count FROM evidenced_source_assessment
         WHERE incident_id=%s AND actual_paise=expected_paise
         """,
         (incident_id,),
     ).fetchone()["count"]
+    controls = additional_controls.comparison(conn, incident_id)
+    control_refs = {
+        "partner_gap": next((r["evidence_ids"] for r in controls if r["result"] == "partner_gap"), []),
+        "fraud": next((r["evidence_ids"] for r in controls if r["result"] == "campaign_misapplication"), []),
+    }
     ranked = sorted(
         (
             {
                 "cause": cause,
                 "direct_matches": count,
                 "score": 2 + int(alarm_evidence["total"] > 0) + int(non_affected > 0),
-                "supported_by_imported_signal": cause in {"partner_gap", "fraud"},
-                "evidence_id": alarm_evidence["example"],
+                "supported_by_imported_signal": False,
+                "evidence_id": next(iter(control_refs.get(cause, [])), alarm_evidence["example"]),
             }
             for cause, count in signals.items()
             if count
@@ -653,6 +669,7 @@ def assess_incident(conn, incident_id):
         **{name: int(value) for name, value in counts.items()},
         "alarm_count": alarm_evidence["total"],
         "root_causes": ranked,
+        "comparison_controls": controls,
     }
 
 
@@ -660,7 +677,7 @@ def assess_incident(conn, incident_id):
 def _link_usage(conn, row):
     return conn.execute("""
         SELECT f.incident_id AS scope
-        FROM transactions t JOIN source_assessment a ON a.id=t.id
+        FROM transactions t JOIN evidenced_source_assessment a ON a.id=t.id
         JOIN finance_scope_transactions f ON f.transaction_id=t.id AND NOT f.is_control
         WHERE t.id=%s AND t.subscriber_token=%s AND t.service=%s
           AND t.occurred_at=%s::timestamptz AND t.arrival_at=%s::timestamptz
@@ -755,11 +772,11 @@ def detect_incident_candidates(conn, batch_id):
                     WHEN a.debit_count>1 AND a.actual_paise>a.expected_paise THEN 'duplicate_charging'
                     WHEN a.deployed_version<>a.approved_version AND a.actual_paise>a.expected_paise THEN 'tariff_error'
                     WHEN a.source_status='missing_forward' AND a.actual_paise<a.expected_paise THEN 'mediation_drop'
-                    WHEN a.source_status='partner_missing' AND a.actual_paise<a.expected_paise THEN 'provisional_partner_signal'
-                    WHEN a.source_status='ineligible_free' AND a.actual_paise<a.expected_paise THEN 'provisional_campaign_signal'
+                    WHEN a.source_status='partner_missing' AND a.actual_paise<a.expected_paise THEN 'partner_gap'
+                    WHEN a.source_status='ineligible_free' AND a.actual_paise<a.expected_paise THEN 'campaign_misapplication'
                     ELSE 'reconciliation_difference'
                    END AS reason
-            FROM source_assessment a JOIN transactions t ON t.id=a.id
+            FROM evidenced_source_assessment a JOIN transactions t ON t.id=a.id
             WHERE t.batch_id=%s AND a.actual_paise IS DISTINCT FROM a.expected_paise
                   AND a.actual_paise IS NOT NULL AND a.expected_paise IS NOT NULL
         )

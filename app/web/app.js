@@ -12,7 +12,7 @@ const timeFormat = new Intl.DateTimeFormat("en-IN", {
 });
 const roleLabel = {
   ra: "Revenue Assurance", ops: "Operations", finance: "Finance", care: "Customer Support",
-  security: "Security", partner: "Partner",
+  security: "Security", partner: "Partner", retail: "Retail",
 };
 const permissions = {
   ra: [["incidents", "Incidents"], ["approvals", "Approvals"]],
@@ -21,6 +21,7 @@ const permissions = {
   care: [["cases", "Bill review"], ["approvals", "Approvals"]],
   security: [["ops", "System health"]],
   partner: [],
+  retail: [],
 };
 const labels = {
   stale: "Stale — reapproval required", pending_ops: "Pending Operations",
@@ -699,13 +700,30 @@ const operationalMetricNames = {
   llm_cost: "AI estimated cost", audit_verified: "Audit chain verified",
   requests: "Requests observed", errors: "Server errors", ai_requests: "AI service attempts",
   ai_tokens: "AI tokens recorded", ai_cost: "AI cost",
+  ai_cost_usd: "Estimated AI cost (USD)", ai_priced_attempts: "Priced AI attempts",
+  stream_pending: "Pending usage batches", stream_completed: "Completed usage batches",
+  stream_held: "Held usage batches", stream_lag_seconds: "Oldest pending usage batch",
+  stream_max_wait_seconds: "Longest completed queue wait",
+  at_risk_revenue_paise: "Unrecovered revenue at risk", recovered_revenue_paise: "Evidence-backed revenue recovery",
+  open_incidents: "Open incidents", complaint_count: "Complaints registered",
+  mean_detection_seconds: "Mean measured detection time", detection_samples: "Incidents measured",
+  server_error_rate_pct: "Server error rate", p50_ms: "Response P50 (ms)",
+  copilot_samples: "Copilot requests observed", copilot_p95_ms: "Copilot response P95 (ms)",
 };
 
 function operationalValue(key, value) {
   if (value === null || value === undefined) return "Unavailable";
   if (key.endsWith("_paise")) return amount(value);
+  if (key === "ai_cost_usd") return "USD " + new Intl.NumberFormat("en", {maximumFractionDigits: 6}).format(value);
+  if (key.endsWith("_seconds")) return numberFormat.format(Math.round(value)) + " s";
+  if (key.endsWith("_pct")) return numberFormat.format(value) + "%";
   if (typeof value === "boolean") return value ? "Yes" : "No";
   return typeof value === "number" ? numberFormat.format(value) : display(value);
+}
+
+function operationalMetrics(stats, keys) {
+  return metrics(...keys.filter(key => Object.hasOwn(stats, key))
+    .map(key => metric(operationalMetricNames[key] || human(key), operationalValue(key, stats[key]))));
 }
 
 function acknowledgeAlert(item) {
@@ -729,16 +747,46 @@ function alertAction(item) {
   return "—";
 }
 
+function operationsAudit(events) {
+  const flows = [...new Set(events.flatMap(event => event.flows || []))].sort();
+  const filter = element("select", {}, element("option", {attributes: {value: ""}}, "All recent flows"),
+    flows.map(flow => element("option", {attributes: {value: flow}}, flow)));
+  const results = element("div");
+  const renderRows = () => {
+    const rows = events.filter(event => !filter.value || event.flows?.includes(filter.value));
+    results.replaceChildren(makeTable(["Time", "Action", "Outcome", "Reference", "Linked flows"], rows.map(item => [
+      timestamp(item.recorded_at || item.created_at || item.at || item.occurred_at), human(item.action),
+      human(item.result || item.outcome), display(item.correlation_id || item.correlation || item.id), display(item.flows?.join(" ")),
+    ]), "No recent audit events match this view.", "Audit events"));
+  };
+  filter.addEventListener("change", renderRows);
+  renderRows();
+  return panel("Audit trail", flows.length ? element("label", {className: "selector"}, "Filter by linked flow", filter) : null, results);
+}
+
 async function systemHealth() {
   const data = await request("/ops");
   const stats = data.metrics || {};
   const audit = Array.isArray(data.audit) ? data.audit : data.audit?.items || [];
   const alerts = Array.isArray(data.alerts) ? data.alerts : data.alerts?.items || [];
+  const dependencies = Array.isArray(data.dependencies) ? data.dependencies : [];
   return [
-    heading("System health", "Live measurements, operational alerts, and audit events for your role."),
-    Object.keys(stats).length ? metrics(...Object.entries(stats)
-      .filter(([, value]) => typeof value !== "object" || value === null)
-      .map(([key, value]) => metric(operationalMetricNames[key] || human(key), operationalValue(key, value)))) : null,
+    heading("System health", "Live measurements, operational alerts, and audit events for your role.",
+      button("Refresh status", () => render())),
+    Object.keys(stats).length ? panel("Business indicators", operationalMetrics(stats,
+      ["at_risk_revenue_paise", "recovered_revenue_paise", "outstanding_paise", "open_incidents",
+        "complaint_count", "mean_detection_seconds", "detection_samples"]),
+      element("p", {className: "context"}, "Detection time uses the first canonical usage arrival and the first completed assessment.")) : null,
+    Object.keys(stats).length ? panel("Usage processing", operationalMetrics(stats,
+      ["stream_pending", "stream_completed", "stream_held", "stream_lag_seconds", "stream_max_wait_seconds"]),
+      element("p", {className: "context"}, "Queue age is measured from accepted usage registration. Held batches require review.")) : null,
+    Object.keys(stats).length ? panel("API service and AI usage", operationalMetrics(stats,
+      ["requests", "errors", "server_error_rate_pct", "p50_ms", "p95_ms", "copilot_samples", "copilot_p95_ms",
+        "ai_requests", "ai_tokens", "ai_priced_attempts", "ai_cost_usd"]),
+      element("p", {className: "context"}, "API timing uses this process’s recent requests. AI cost is estimated from configured unit rates and observed tokens.")) : null,
+    dependencies.length ? panel("Dependencies", makeTable(["Component", "Latest probe", "Observed"], dependencies.map(item => [
+      human(item.component), badge(item.last_state), timestamp(item.last_observed_at),
+    ]), "No dependency observations.", "Dependency probes")) : null,
     panel("Operational alerts", makeTable(["Alert", "Component", "Priority", "Status", "Checks", "Local delivery", "Last update", "Next action"],
       alerts.map(item => [
         display(item.id), human(item.component), badge(item.severity || item.priority), badge(item.status),
@@ -746,10 +794,7 @@ async function systemHealth() {
         timestamp(item.changed_at || item.updated_at || item.created_at),
         alertAction(item),
       ]), "No operational alerts are visible.", "Operational alerts")),
-    panel("Audit trail", makeTable(["Time", "Action", "Outcome", "Reference", "Linked flows"], audit.map(item => [
-      timestamp(item.recorded_at || item.created_at || item.at || item.occurred_at), human(item.action),
-      human(item.result || item.outcome), display(item.correlation_id || item.correlation || item.id), display(item.flows?.join(" ")),
-    ]), "No audit events are visible in your scope.", "Audit events")),
+    operationsAudit(audit),
   ];
 }
 

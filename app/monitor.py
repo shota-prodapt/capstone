@@ -1,8 +1,11 @@
 """Local operations controls. No outbound notification service or paid probe."""
 from datetime import datetime, timezone, timedelta
+from decimal import Decimal, InvalidOperation
+import math
+import os
 from uuid import uuid4
 
-from . import revenue
+from . import data, revenue
 from .finance import wallet_projections
 from .security import RequestError, audit, verify_audit, digest
 
@@ -10,6 +13,7 @@ from .security import RequestError, audit, verify_audit, digest
 RULES = {
     "llm": ("OPS-LUNA", 3, "ops"),
     "vector_search": ("OPS-CHROMA", 1, "ops"),
+    "usage_stream": ("OPS-USAGE", 1, "ops"),
     "balance_integrity": ("OPS-BALANCE", 1, "finance"),
     "sensitive_data": ("OPS-PRIVACY", 1, "security"),
 }
@@ -69,6 +73,8 @@ def sample(conn, boundary, component, state, correlation=None, *, now=None):
     correlation = correlation or uuid4().hex
     conn.execute("INSERT INTO dependency_health(component) VALUES (%s) ON CONFLICT DO NOTHING", (component,))
     health = conn.execute("SELECT * FROM dependency_health WHERE component=%s FOR UPDATE", (component,)).fetchone()
+    conn.execute("UPDATE dependency_health SET last_state=%s,last_observed_at=%s WHERE component=%s",
+                 (state, now, component))
     alert = conn.execute("SELECT * FROM service_alerts WHERE id=%s FOR UPDATE", (identity,)).fetchone()
     active = alert and alert["status"] != "RESOLVED"
     if state == "unavailable":
@@ -149,3 +155,184 @@ def balances_ok(conn):
         if not rows or any(r["balance_paise"] is None or r["balance_paise"] != r["simulator_balance_paise"] for r in rows):
             return False
     return True
+
+
+def enqueue_usage(conn, batch_id, correlation):
+    """Register one durable job for each valid usage file receipt."""
+    conn.execute("""
+        INSERT INTO usage_stream_jobs(batch_id,origin_correlation)
+        SELECT id,%s FROM source_batches WHERE id=%s AND source='usage'
+        ON CONFLICT DO NOTHING
+    """, (correlation, batch_id))
+
+
+def complete_usage(conn, batch_id, result, correlation):
+    """Share completion and trace semantics across API and worker execution."""
+    results = {i["incident_id"]: i for i in result["incidents"] if i is not None}
+    incident_ids = sorted(results)
+    if result["status"] == "completed":
+        for scope in incident_ids:
+            inserted = conn.execute("""
+                INSERT INTO usage_detection_events(batch_id,incident_id,correlation,detected_at)
+                SELECT batch_id,%s,%s,evaluated_at FROM assessment_runs WHERE batch_id=%s AND rule_version=%s
+                ON CONFLICT DO NOTHING RETURNING incident_id
+            """, (scope, correlation, batch_id, result["rule_version"])).fetchone()
+            if inserted:
+                linked_alarms = results[scope].get("alarm_count", 0)
+                audit(conn, "usage_assessment", "alarm.correlate", scope, "linked" if linked_alarms else "none", correlation)
+                audit(conn, "usage_assessment", "incident.associate", scope, "verified", correlation)
+    updated = conn.execute("""
+        UPDATE usage_stream_jobs SET state=%s,finished_at=clock_timestamp(),worker_correlation=%s
+        WHERE batch_id=%s AND state='queued'
+        RETURNING origin_correlation
+    """, (result["status"], correlation, batch_id)).fetchone()
+    if updated:
+        link(conn, updated["origin_correlation"], batch_id, *incident_ids)
+    link(conn, correlation, batch_id, *incident_ids)
+
+
+def drain_one(conn, correlation=None):
+    """Atomically assess one stored intake and advance its queue checkpoint."""
+    correlation = correlation or uuid4().hex
+    # All intake and assessment paths acquire this lock before queue row locks.
+    conn.execute("SELECT pg_advisory_xact_lock(%s)", (data.SEED_LOCK,))
+    row = conn.execute("""
+        SELECT batch_id FROM usage_stream_jobs WHERE state='queued'
+        ORDER BY enqueued_at,batch_id LIMIT 1 FOR UPDATE
+    """).fetchone()
+    if not row:
+        return None
+    batch_id = row["batch_id"]
+    result = data.run_source(conn, batch_id)
+    complete_usage(conn, batch_id, result, correlation)
+    audit(conn, "usage_worker", "assessment.run", batch_id, result["status"], correlation)
+    return {"batch_id": batch_id, "state": result["status"], "correlation": correlation}
+
+
+def usage_metrics(conn, now=None):
+    now = now or datetime.now(timezone.utc)
+    return conn.execute("""
+        SELECT count(*) FILTER (WHERE state='queued') AS stream_pending,
+               count(*) FILTER (WHERE state='completed') AS stream_completed,
+               count(*) FILTER (WHERE state='held') AS stream_held,
+               coalesce(max(greatest(0,extract(epoch FROM (%s-enqueued_at))))
+                      FILTER (WHERE state='queued'),0)::float AS stream_lag_seconds,
+               max(extract(epoch FROM (finished_at-enqueued_at)))
+                      FILTER (WHERE state='completed')::float AS stream_max_wait_seconds
+        FROM usage_stream_jobs
+    """, (now,)).fetchone()
+
+
+def observe_usage(conn, boundary, correlation, *, now=None):
+    result = usage_metrics(conn, now)
+    if result["stream_pending"] or result["stream_completed"] or result["stream_held"]:
+        state = "unavailable" if result["stream_lag_seconds"] > 60 else "healthy"
+        sample(conn, boundary, "usage_stream", state, correlation, now=now)
+    return result
+
+
+def dependencies(conn):
+    rows = conn.execute("SELECT component,last_state,last_observed_at FROM dependency_health").fetchall()
+    observed = {row["component"]: row for row in rows}
+    return [
+        {"component": component, "last_state": observed.get(component, {}).get("last_state") or "unobserved",
+         "last_observed_at": observed.get(component, {}).get("last_observed_at")}
+        for component in RULES
+    ]
+
+
+def _price(name, env):
+    value = env.get(name)
+    if value is None or len(value) > 24:
+        return None
+    try:
+        result = Decimal(value)
+    except InvalidOperation:
+        return None
+    return result if result.is_finite() and 0 <= result <= 100_000 else None
+
+
+def ai_metrics(attempts, *, env=None):
+    env = os.environ if env is None else env
+    embeddings = _price("P9_EMBED_USD_PER_MTOK", env)
+    luna_in = _price("P9_LUNA_INPUT_USD_PER_MTOK", env)
+    luna_out = _price("P9_LUNA_OUTPUT_USD_PER_MTOK", env)
+    estimate = Decimal(0)
+    priced = 0
+    for item in attempts:
+        if item["endpoint"] == "embeddings":
+            tokens = item["input_tokens"] if item["input_tokens"] is not None else item["total_tokens"]
+            if embeddings is None or tokens is None:
+                continue
+            estimate += embeddings * tokens
+        elif item["endpoint"] == "responses":
+            if luna_in is None or luna_out is None or item["input_tokens"] is None or item["output_tokens"] is None:
+                continue
+            estimate += luna_in * item["input_tokens"] + luna_out * item["output_tokens"]
+        else:
+            continue
+        priced += 1
+    return {"ai_requests": len(attempts), "ai_tokens": sum(row["total_tokens"] or 0 for row in attempts),
+            "ai_cost_usd": float(estimate / 1_000_000) if priced == len(attempts) else None,
+            "ai_priced_attempts": priced}
+
+
+def http_metrics(current):
+    def percentile(values, fraction):
+        ordered = sorted(values)
+        return ordered[math.ceil(len(ordered) * fraction) - 1] if ordered else None
+
+    errors = sum(entry["status"] >= 500 for entry in current)
+    all_times = [entry["duration_ms"] for entry in current]
+    explain_times = [entry["duration_ms"] for entry in current if entry["route"] == "/explain"]
+    return {
+        "requests": len(current),
+        "errors": errors,
+        "server_error_rate_pct": round(100 * errors / len(current), 2) if current else None,
+        "p50_ms": percentile(all_times, .5),
+        "p95_ms": percentile(all_times, .95),
+        "copilot_samples": len(explain_times),
+        "copilot_p95_ms": percentile(explain_times, .95),
+    }
+
+
+def metrics(conn, attempts):
+    incidents = [revenue.summary(conn, i) for i in conn.execute("SELECT * FROM incidents").fetchall()]
+    # Recovered revenue requires a late OCS debit with independent forwarding
+    # evidence. Credits to customers are reported separately by the ledger.
+    recovered = conn.execute("""
+        SELECT coalesce(sum(least(a.expected_paise,greatest(0,p.net))),0)::bigint AS total
+        FROM finance_scope_transactions f JOIN incidents i ON i.id=f.incident_id
+        JOIN evidenced_source_assessment a ON a.id=f.transaction_id
+        JOIN LATERAL (
+            SELECT min(m.occurred_at) AS at
+            FROM mediation_events m WHERE m.transaction_id=a.id
+              AND m.status='forwarded' AND m.occurred_at>i.cutoff_at
+        ) forwarding ON forwarding.at IS NOT NULL
+        JOIN LATERAL (
+            SELECT sum(CASE x.kind WHEN 'debit' THEN x.amount_paise
+                         WHEN 'credit_reversal' THEN x.amount_paise ELSE -x.amount_paise END) AS net
+            FROM ocs_postings x WHERE x.transaction_id=a.id AND x.posted_at>=forwarding.at
+        ) p ON p.net>0
+        WHERE NOT f.is_control AND a.source_status='missing_forward' AND a.expected_paise IS NOT NULL
+    """).fetchone()["total"]
+    detection = conn.execute("""
+        WITH first_detection AS (
+            SELECT incident_id,min(detected_at) AS at FROM usage_detection_events GROUP BY incident_id
+        ), source_times AS (
+            SELECT f.incident_id,min(t.arrival_at) AS first_arrival FROM finance_scope_transactions f
+            JOIN transactions t ON t.id=f.transaction_id WHERE NOT f.is_control GROUP BY f.incident_id
+        )
+        SELECT count(*) AS detection_samples,
+               avg(extract(epoch FROM (d.at-s.first_arrival)))::float AS mean_detection_seconds
+        FROM first_detection d JOIN source_times s USING(incident_id) WHERE d.at>=s.first_arrival
+    """).fetchone()
+    in_progress = [row for row in incidents if row["status"] != "CLOSED"]
+    return {
+        "outstanding_paise": sum(row["outstanding_paise"] for row in incidents),
+        "at_risk_revenue_paise": sum(row["leakage_paise"] for row in incidents),
+        "recovered_revenue_paise": recovered,
+        "open_incidents": len(in_progress),
+        **conn.execute("SELECT complaint_count FROM ops_complaint_totals").fetchone(),
+        **detection, **usage_metrics(conn), **ai_metrics(attempts),
+    }
