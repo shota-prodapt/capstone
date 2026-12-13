@@ -40,7 +40,7 @@ def test_privacy_p1_ack_spacing_failure_reset_and_separate_security_resolve(sand
     current = datetime.now(timezone.utc)
 
     def connect():
-        return psycopg.connect(make_conninfo(db.info.dsn, options=db.info.options), row_factory=dict_row)
+        return psycopg.connect(make_conninfo(os.environ["P9_TEST_DATABASE_URL"], options=db.info.options), row_factory=dict_row)
 
     def good_suite():
         return {"fixture": "passed"}
@@ -76,7 +76,7 @@ def test_concurrent_alert_change_discards_pass(sandbox):
     alert = ops.get("/ops")["alerts"][0]
 
     def connect():
-        return psycopg.connect(make_conninfo(db.info.dsn, options=db.info.options), row_factory=dict_row)
+        return psycopg.connect(make_conninfo(os.environ["P9_TEST_DATABASE_URL"], options=db.info.options), row_factory=dict_row)
 
     def passing_while_ack_changes_target():
         expect(ops.send(ROUTE + "/ack", NOTE, alert["version"]))
