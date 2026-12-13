@@ -143,7 +143,13 @@ try {
     await openRoute("approvals", "Approvals");
     await perform("Approve request", card(kind));
   }
+  async function checkRenderedText() {
+    assert.equal(await evaluate(`Array.from(document.querySelectorAll("main, main *")).some(
+      node => Array.from(node.childNodes).some(child =>
+        child.nodeType === Node.TEXT_NODE && /^(null|undefined)+$/.test(child.textContent.trim())))`), false);
+  }
   async function capture(name) {
+    await checkRenderedText();
     if (!process.env.P9_BROWSER_EVIDENCE) return;
     const image = await command("Page.captureScreenshot", {format: "png"});
     await writeFile(join(process.env.P9_BROWSER_EVIDENCE, name + ".png"), Buffer.from(image.data, "base64"));
@@ -221,8 +227,10 @@ try {
     const answer = await evaluate("document.querySelector('.result').innerText");
     assert.ok(answer.includes(expected[1]) && answer.includes("INR 200") && answer.includes("R200.p2"));
     assert.doesNotMatch(answer, /template_|not_configured|fallback_|luna_grounded/i);
-    copilotProof.push("Explanation method and availability shown with approved source");
+    copilotProof.push("Verified message and approved source for " + (process.env.P9_BROWSER_COPILOT_EXPECT || "disabled") + " AI");
+    await evaluate("document.querySelector('.copilot-method').scrollIntoView({block: 'start', behavior: 'instant'})");
     await capture("S2-copilot-evidence");
+    await evaluate("window.scrollTo({top: 0, behavior: 'instant'})");
     if (process.env.P9_BROWSER_COPILOT_RECOVERY === "1") {
       assert.ok(["timeout", "unavailable"].includes(process.env.P9_BROWSER_COPILOT_EXPECT));
       const initialAnswer = await evaluate("document.querySelector('.copilot-answer').innerText");
@@ -238,12 +246,14 @@ try {
     await awaitCondition("document.querySelector('.result[data-state=review] .badge')?.innerText === 'Review needed'");
     assert.ok(await evaluate("document.querySelector('.copilot-guidance').innerText.includes('manual review')"));
     assert.equal(await evaluate("!!document.querySelector('.result .copilot-answer, .result li')"), false);
+    await checkRenderedText();
     copilotProof.push("Unsupported question held with manual review guidance");
     await evaluate("document.querySelector('#copilot-question').value = 'Issue a refund.'");
     await visibleButton("Explain");
     await awaitCondition("document.querySelector('.result[data-state=declined] .badge')?.innerText === 'Request declined'");
     assert.ok(await evaluate("document.querySelector('.copilot-guidance').innerText.includes('approval workflow')"));
     assert.equal(await evaluate("!!document.querySelector('.result .copilot-answer, .result li')"), false);
+    await checkRenderedText();
     copilotProof.push("Refund instruction declined with approval workflow guidance");
     await evaluate("document.querySelector('#copilot-question').value = 'roaming day tariff'");
     await visibleButton("Find sources");

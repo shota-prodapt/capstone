@@ -431,7 +431,7 @@ function copilot(scopeId) {
       const data = await post("/" + mode, {scope_id: scopeId, [mode === "search" ? "query" : "question"]: input});
       const view = describeCopilotResult(data, mode);
       result.dataset.state = view.status;
-      result.replaceChildren(
+      result.replaceChildren(...[
         element("p", {}, element("span", {className: "badge " + view.tone}, view.label)),
         view.method ? element("p", {className: "copilot-method"}, view.method) : null,
         view.availability ? element("p", {className: "context"}, view.availability) : null,
@@ -443,7 +443,7 @@ function copilot(scopeId) {
           element("strong", {}, display(citation.title || citation.id)),
           element("div", {className: "context"}, [citation.id, citation.version].filter(Boolean).join(" · ")),
           citation.excerpt ? element("p", {}, citation.excerpt) : null))) : null,
-      );
+      ].filter(Boolean));
     } catch (error) {
       result.dataset.state = "unavailable";
       const guidance = error.status === 503
@@ -844,7 +844,7 @@ async function render() {
     if (!page && tab === "cases") page = await billReview(route.key);
     if (!page && tab === "approvals") page = await approvals();
     if (!page && tab === "ops") page = await systemHealth();
-    if (generation === renderGeneration) workspace.replaceChildren(...(Array.isArray(page) ? page : [page]));
+    if (generation === renderGeneration) workspace.replaceChildren(...(Array.isArray(page) ? page : [page]).filter(Boolean));
   } catch (error) {
     if (generation !== renderGeneration) return;
     if (error.status === 401) {
