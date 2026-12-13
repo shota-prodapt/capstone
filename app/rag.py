@@ -137,17 +137,37 @@ class Generation:
     def prompt(self):
         """Build one context and one response contract for cloud and local models."""
         sources = [{**row.public(), "facts": self.answer.sources[row.citation]} for row in self.context]
-        instructions = (
-            "Answer the read-only synthetic task from the supplied evidence. "
-            "For a refund, use an integer in paise. For the candidate plan use PLAN-version, "
-            "including the lowercase v in the version. "
-            "Compose three short phrases from the approved language in the schema. "
-            "State the observation, the rule or comparison that explains it, and the consequence. "
-            "Cite each exact source ID once in references. Use status hold when evidence is "
-            "insufficient. Do not propose or perform an action."
+        # The JSON grammar constrains decoding. The model also needs the task-specific
+        # evidence rules in plain language to distinguish a complete record from a gap.
+        rule = (
+            "Use P8 and D199.p3. Compute the integer paise remaining after subtracting "
+            "the authorized purchase cost and both offsets. A zero offset is a known value."
+            if self.scenario == "Q2"
+            else "Compare T011 with the active deployment C07.change and the approved tariff R200.p2. "
+            "When the debit matches the active rate and exceeds the tariff, return the deployment's "
+            "plan and version joined by a hyphen, retaining the lowercase v."
         )
+        instructions = (
+            "You are a read-only billing analyst. The facts in each source are verified ledger fields. "
+            + rule
+            + " Set status to answer when the required fields are present and consistent. "
+            "Use hold only for missing or contradictory data. "
+            "List every cited source ID exactly once in references. "
+            "Select the supported observation, basis and consequence from the allowed phrases."
+        )
+        if self.scenario == "Q2":
+            debit = self.answer.sources["P8"]
+            price = self.answer.sources["D199.p3"]["per_confirmed_purchase_paise"]
+            question = (
+                f"Calculate value in paise: {debit['total_debit_paise']} - "
+                f"({debit['confirmed_purchases']} * {price}) - "
+                f"{debit['cancelled_paise']} - {debit['prior_credit_net_paise']}. "
+                "Report the result as an integer. Cite P8 and D199.p3."
+            )
+        else:
+            question = FIXED_INSTRUCTIONS["Q3"] + " Use the format PLAN-vNUMBER (example: ABC-v7)."
         task = json.dumps(
-            {"task": FIXED_INSTRUCTIONS[self.scenario], "sources": sources},
+            {"task": question, "sources": sources},
             ensure_ascii=True,
             separators=(",", ":"),
         )

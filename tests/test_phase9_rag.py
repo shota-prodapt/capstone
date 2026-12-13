@@ -27,6 +27,10 @@ def response(request, *, variant=0, **changes):
     assert all(row["facts"] and row["excerpt"] and row["version"] for row in rows)
     refs = [row["id"] for row in rows]
     assert set(refs) in ({"D199.p3", "P8"}, {"R200.p2", "T011", "C07.change"})
+    if "P8" in refs:
+        assert "39800 - (1 * 19900) - 0 - 0" in context["task"]
+    else:
+        assert "PLAN-vNUMBER" in context["task"] and "R200-v4" not in context["task"]
     proposal = {
         "status": "answer",
         "value": 19900 if "P8" in refs else "R200-v4",
