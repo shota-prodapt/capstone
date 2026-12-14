@@ -18,7 +18,9 @@ from .monitor import time_component
 from .privacy import PrivacyViolation
 
 # Validation has its own loopback listeners, so stopping a test model leaves the demo running.
-_CHAT_PORT = 55991 if os.getenv("P9_VALIDATION") == "1" else 55961
+_CHAT_PORT = (
+    55991 if os.getenv("P9_VALIDATION") == "1" else (56001 if os.getenv("P9_SIDE_BY_SIDE") == "1" else 55961)
+)
 CHAT_URL = f"http://127.0.0.1:{_CHAT_PORT}/v1/chat/completions"
 EMBED_URL = f"http://127.0.0.1:{_CHAT_PORT + 1}/v1/embeddings"
 DIMENSIONS = 384

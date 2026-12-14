@@ -37,6 +37,22 @@ with TemporaryDirectory() as directory:
         raise SystemExit("Baseline already contains the injected condition")
     node[keys[-1]] = value
     target.write_text(json.dumps(data))
+    subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "tools/phase9_evidence.py",
+            str(path),
+            "node.tap",
+            "tests.xml",
+            "integration.json",
+            "thresholds.json",
+            "fault.json",
+            "ai.json",
+            "dependencies.json",
+        ],
+        check=True,
+    )
     command = [sys.executable, "-B", "tools/phase9_gate.py", "--profile", "ci", str(path)]
     subprocess.run([*command, "--seal"], check=True)
     run = subprocess.run(

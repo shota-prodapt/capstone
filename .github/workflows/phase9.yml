@@ -56,14 +56,17 @@ jobs:
           python -B tools/phase9_chroma.py install
           python -B tools/phase9_candidate.py private/report --profile ci
           python -B tools/phase9_scan.py | tee private/report/dependencies.json
+          python -B tools/phase9_evidence.py private/report dependencies.json
           python -B -m zipfile -e private/report/candidate.zip private/unpacked
           node --test --test-reporter=tap tests/test_phase9_copilot_presentation.mjs | tee private/report/node.tap
+          python -B tools/phase9_evidence.py private/report node.tap
           python -B tools/phase9_chroma.py run --port 8810 >private/chroma.log 2>&1 &
           vector_pid=$!
           trap 'kill "$vector_pid" 2>/dev/null || true' EXIT
           curl -fsS --retry 25 --retry-connrefused --retry-delay 1 "$P9_TEST_CHROMA_URL/api/v2/heartbeat"
           export P9_THRESHOLD_REPORT=private/report/thresholds.json
           python -B -m pytest -q -p no:cacheprovider --junitxml=private/report/tests.xml
+          python -B tools/phase9_evidence.py private/report thresholds.json tests.xml
           printf '%s' "$P9_TEST_DATABASE_URL" >private/admin.dsn
           P9_ADMIN_DATABASE_URL_FILE=private/admin.dsn python -B -m app.bootstrap
           python -B - <<'PY'
@@ -85,8 +88,11 @@ jobs:
           trap 'kill "$api_pid" "$vector_pid" 2>/dev/null || true' EXIT
           curl -fsS --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:8809/health
           python -B -m tools.phase9_ai_eval --accounts private/accounts.json --url http://127.0.0.1:8809 --output private/report/ai.json >/dev/null
+          python -B tools/phase9_evidence.py private/report ai.json
           python -B -m tools.phase9_smoke --accounts private/accounts.json --url http://127.0.0.1:8809 --admin-dsn-file private/admin.dsn >private/report/integration.json
+          python -B tools/phase9_evidence.py private/report integration.json
           python -B -m tools.phase9_fault_smoke --accounts private/accounts.json --admin-dsn-file private/admin.dsn --chroma-url "$P9_TEST_CHROMA_URL" >private/report/fault.json
+          python -B tools/phase9_evidence.py private/report fault.json
 
       - name: Verify functional rejection for a one-paise mismatch
         run: python -B .github/negative.py functional

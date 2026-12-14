@@ -285,6 +285,7 @@ def test_s5_http_trace_shared_across_intake_worker_ai_and_approval(monitoring, m
     assert s5["metrics"]["association_to_confirm_samples"] == 1
     assert s5["metrics"]["alarm_to_association_samples"] == 1
     assert action(ops, "INC-42", "recover")["recovery_verified"]
+    conn.execute("SET TIME ZONE 'Asia/Kolkata'")
     result = report(conn, None)
     assert result["rollback"]["release_to_verification_seconds"] is None
     assert result["metrics"]["confirm_to_recovery_samples"] == 1

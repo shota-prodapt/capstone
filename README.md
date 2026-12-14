@@ -82,7 +82,7 @@ The command above runs the rules engine. For hybrid retrieval and local generati
 "$P9_PYTHON" -B tools/phase9_stack.py --mode local
 ```
 
-The launcher starts Chroma on 55963, BGE on 55962, Qwen on 55961 and the simulator on 8859, all on loopback. To run Chroma alone for tests, use `tools/phase9_chroma.py run --port 55963` with the same interpreter. For a missing installation, use `--mode rules`. Stop the launcher with Ctrl+C and stop PostgreSQL as above.
+When the previous demo is active, append `--side-by-side` for dedicated Qwen, BGE and Chroma ports 56001 through 56003. By default the launcher starts Chroma on 55963, BGE on 55962, Qwen on 55961 and the simulator on 8859, all on loopback. To run Chroma alone for tests, use `tools/phase9_chroma.py run --port 55963` with the same interpreter. For a missing installation, use `--mode rules`. Stop the launcher with Ctrl+C and stop PostgreSQL as above.
 
 Cloud mode requires explicit authorization and a server-side OPENAI_API_KEY. Use `--mode cloud` only on dedicated synthetic data. Each database allows one request per supported explanation (duplicate charge and deployment change). Failed validation or a provider outage causes a retry through the local model, then a deterministic explanation. Insufficient authority or inconsistent facts block the answer. Models choose grounded wording. The server controls citations, amounts, approvals and posting.
 

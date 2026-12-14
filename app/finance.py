@@ -1,5 +1,7 @@
 """Finance controls shared by approval, posting, and reconciliation."""
 
+from datetime import timezone
+
 from psycopg.types.json import Jsonb
 
 from .security import RequestError, fingerprint
@@ -43,7 +45,7 @@ def scope_digest(rows):
                 r["quantity"],
                 r["unit"],
                 r["source_credit_paise"],
-                r["occurred_at"].isoformat(),
+                r["occurred_at"].astimezone(timezone.utc).isoformat(),
             ]
             for r in rows
         ]
@@ -198,14 +200,14 @@ def rollback_manifest(conn, incident, rows):
             deployed,
             releases[0]["paise_per_unit"],
             releases[0]["source_ref"],
-            releases[0]["activated_at"].isoformat(),
+            releases[0]["activated_at"].astimezone(timezone.utc).isoformat(),
         ],
         "restore": [
             releases[1]["id"],
             approved,
             releases[1]["paise_per_unit"],
             tariff_ref,
-            releases[1]["activated_at"].isoformat(),
+            releases[1]["activated_at"].astimezone(timezone.utc).isoformat(),
         ],
         "scope": scope_digest(rows),
     }

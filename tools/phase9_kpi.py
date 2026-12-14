@@ -66,7 +66,7 @@ def main():
         help="Operator-observed INC-42 drill start in ISO 8601 with UTC offset",
     )
     args = parser.parse_args()
-    with connect(local_dsn(args.dsn_file), row_factory=dict_row) as conn:
+    with connect(local_dsn(args.dsn_file), row_factory=dict_row, options="-c timezone=UTC") as conn:
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         result = report(conn, args.release_at)
     with args.output.open("x", encoding="utf-8") as output:

@@ -11,7 +11,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 from tools.phase9_candidate import archive
-from tools.phase9_evidence import digest
+from tools.phase9_evidence import capture, digest
 from tools.phase9_lab import (
     CHROMA,
     PRIVATE,
@@ -70,6 +70,7 @@ def regression(report, folder):
     for suite in tree.iter("testsuite"):
         suite.attrib.pop("hostname", None)
     tree.write(path, encoding="utf-8", xml_declaration=True)
+    capture(report, "tests.xml", "thresholds.json")
     print(log.read_text().splitlines()[-1], flush=True)
 
 
@@ -80,9 +81,13 @@ def integration(report, workspace):
         admin = runtime / "admin.dsn"
         app = ["--url", url, "--accounts", runtime / "accounts.json"]
         tool("ledger", "--dsn-file", admin, "--output", report / "ledger.json")
+        capture(report, "ledger.json")
         tool("ai_eval", *app, "--admin-dsn-file", admin, "--output", report / "ai.json")
+        capture(report, "ai.json")
         tool("smoke", *app, "--admin-dsn-file", admin, output=report / "integration.json")
+        capture(report, "integration.json")
         tool("kpi", "--dsn-file", runtime / "runtime.dsn", "--output", report / "kpi.json")
+        capture(report, "kpi.json")
         tool(
             "fault_smoke",
             "--accounts",
@@ -95,7 +100,9 @@ def integration(report, workspace):
             extra={"P9_DATABASE_URL_FILE": str(runtime / "runtime.dsn")},
             cwd=folder,
         )
+        capture(report, "fault.json")
         tool("load", *app, "--workers", "4", "--requests", "24", output=report / "load.json")
+        capture(report, "load.json")
         replay = ROOT / "evidence/phase-09/closure/ai-live-v2.json"
         if replay.exists():
             tool("claim_replay", *app, "--report", replay, output=report / "replay.json")
@@ -113,6 +120,7 @@ def browser(report, workspace, name, mode, expected):
             },
         )
         shutil.copyfile(folder / "browser.json", report / (name + ".json"))
+        capture(report, name + ".json")
         shutil.copyfile(folder / "S2-copilot-evidence.png", report / (name + ".png"))
 
 
@@ -126,6 +134,7 @@ def compare(report, workspace, cloud):
             folder, url = stack.enter_context(application(report, workspace, mode, mode, 55994 + index))
             args.extend(["--" + mode, url, folder / RUNTIME / "accounts.json"])
         tool("compare", *args, "--output", report / "comparison.json")
+        capture(report, "comparison.json")
 
 
 def local_probes(report, workspace):
@@ -144,6 +153,7 @@ def local_probes(report, workspace):
             "--output",
             report / "independent.json",
         )
+        capture(report, "independent.json")
         run(folder, report)
         tool(
             "load",
@@ -166,6 +176,7 @@ def local_probes(report, workspace):
             "4",
             output=report / "performance.json",
         )
+        capture(report, "performance.json")
 
 
 def verify(cloud):
@@ -173,11 +184,14 @@ def verify(cloud):
     print("Phase 9 reports:", report, flush=True)
     tool("candidate", report, "--profile", "mac")
     tool("models", "verify", output=report / "models.json")
+    capture(report, "models.json")
     tool("scan", output=report / "dependencies.json")
+    capture(report, "dependencies.json")
     command(
         ["node", "--test", "--test-reporter=tap", "tests/test_phase9_copilot_presentation.mjs"],
         report / "node.tap",
     )
+    capture(report, "node.tap")
     with tempfile.TemporaryDirectory(prefix="trial-", dir=PRIVATE) as tmp:
         workspace = Path(tmp)
         unpack(report / "candidate.zip", workspace / "vector")

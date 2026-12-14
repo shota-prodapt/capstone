@@ -16,6 +16,25 @@ def trial(path):
         (path / name).write_text("{}")
     (path / "node.tap").write_text("# pass 6\n# fail 0\n# skipped 0\n# cancelled 0\n")
 
+    evidence.capture(path, *evidence.CORE)
+
+
+def test_old_results_cannot_be_copied_between_trials(tmp_path):
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    for directory in (first, second):
+        directory.mkdir()
+        trial(directory)
+    marker = "integration.json.receipt"
+    (second / marker).write_bytes((first / marker).read_bytes())
+    with pytest.raises(ValueError, match="receipt"):
+        evidence.seal(second, "ci")
+    (first / "ai.json").write_text('{"replaced":true}')
+    with pytest.raises(ValueError, match="changed"):
+        evidence.seal(first, "ci")
+    with pytest.raises(FileExistsError):
+        evidence.capture(first, "ai.json")
+
 
 def test_measurements_cannot_be_reused_after_change(tmp_path, monkeypatch):
     trial(tmp_path)

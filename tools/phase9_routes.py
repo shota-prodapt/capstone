@@ -12,7 +12,8 @@ from app import rag
 from app.business_grounding import Q2, Q2_SCOPE, Q3, Q3_SCOPE
 from app.cloud_verifier import OpenAILive
 from app.main import create_app
-from tools.phase9_lab import CHROMA, RUNTIME
+from tools.phase9_evidence import capture
+from tools.phase9_lab import CHROMA, RUNTIME, environment
 from tools.phase9_smoke import Trial, expect
 
 QUERIES = (
@@ -90,6 +91,8 @@ def run(folder, report):
     accounts = json.loads((folder / RUNTIME / "accounts.json").read_text())
     with patch.dict(
         os.environ,
+        environment(),
+        clear=True,
         P9_DATABASE_URL_FILE=str(folder / RUNTIME / "runtime.dsn"),
         P9_LOCAL_RAG="1",
         P9_CHROMA_URL=CHROMA,
@@ -97,3 +100,4 @@ def run(folder, report):
         for name, probe in (("retrieval", retrieval), ("cascade", cascade)):
             with (report / (name + ".json")).open("x") as out:
                 json.dump(probe(accounts), out, indent=2)
+            capture(report, name + ".json")

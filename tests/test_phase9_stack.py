@@ -38,3 +38,12 @@ def test_port_collision_cannot_reuse_another_service():
         used.bind(("127.0.0.1", 0))
         with pytest.raises(RuntimeError):
             check_ports([used.getsockname()[1]])
+
+
+def test_side_by_side_ports_are_explicit(monkeypatch):
+    monkeypatch.setenv("P9_VALIDATION", "1")
+    monkeypatch.setenv("P9_SIDE_BY_SIDE", "1")
+    env = app_environment("local", 8859, side_by_side=True)
+    assert env["P9_CHROMA_URL"] == "http://127.0.0.1:56003"
+    assert "P9_VALIDATION" not in env and env["P9_SIDE_BY_SIDE"] == "1"
+    assert app_environment("local", 8859)["P9_SIDE_BY_SIDE"] == "0"

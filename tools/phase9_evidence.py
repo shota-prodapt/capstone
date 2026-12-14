@@ -165,6 +165,23 @@ def validate_mac(path):
         raise ValueError("failed measurements: " + ", ".join(failed))
 
 
+def receipt(path, name):
+    return sha256(
+        (digest(path / "trial.json") + digest(path / "candidate.zip") + name + digest(path / name)).encode()
+    ).hexdigest()
+
+
+def capture(path, *names):
+    """Record each producer's result before any downstream consumer can replace it."""
+    allowed = set(CORE + MAC)
+    if not names or not set(names) <= allowed or read(path / "trial.json")["source"] != source_digest():
+        raise ValueError("unexpected measurement or source")
+    for name in names:
+        fingerprint = receipt(path, name)
+        with (path / (name + ".receipt")).open("x") as marker:
+            marker.write(fingerprint)
+
+
 def measurements(path, profile):
     trial = read(path / "trial.json")
     if trial["profile"] != profile or trial["source"] != source_digest():
@@ -181,6 +198,10 @@ def measurements(path, profile):
         x.startswith("# pass ") and int(x.split()[-1]) >= 6 for x in tap
     ):
         raise ValueError("incomplete browser presentation suite")
+    for name in names:
+        marker = path / (name + ".receipt")
+        if marker.is_symlink() or not marker.is_file() or marker.read_text() != receipt(path, name):
+            raise ValueError("missing receipt or changed trial result: " + name)
     if profile == "mac":
         validate_mac(path)
     return {**result, "source": trial["source"]}
@@ -197,3 +218,13 @@ def checked_inputs(path, profile):
     if read(path / "measurements.json") != inputs:
         raise ValueError("measurements changed after capture")
     return inputs
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Capture CI measurements immediately after execution.")
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("names", nargs="+", choices=CORE)
+    options = parser.parse_args()
+    capture(options.directory, *options.names)
