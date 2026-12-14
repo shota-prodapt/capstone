@@ -2,8 +2,12 @@
 
 import math
 import os
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
+from statistics import fmean
+from time import perf_counter
 from uuid import uuid4
 
 from . import data, revenue
@@ -21,6 +25,34 @@ RULES = {
     "sensitive_data": ("OPS-PRIVACY", 1, "security"),
 }
 COLUMNS = "id,component,severity,status,version,changed_at"
+
+
+# FastAPI copies the request context into its worker thread. The collector is
+# unique to a single HTTP request and stores only fixed component names and times.
+_timings = ContextVar("component_times", default=None)
+
+
+@contextmanager
+def collect_timings(enabled):
+    totals = {} if enabled else None
+    token = _timings.set(totals)
+    try:
+        yield totals
+    finally:
+        _timings.reset(token)
+
+
+@contextmanager
+def time_component(component):
+    totals = _timings.get()
+    if totals is None:
+        yield
+        return
+    start = perf_counter()
+    try:
+        yield
+    finally:
+        totals[component] = totals.get(component, 0) + (perf_counter() - start) * 1000
 
 
 def link(conn, correlation, *scopes):
@@ -368,6 +400,99 @@ def http_metrics(current):
     }
 
 
+def processing_metrics(conn):
+    """Keep synthetic event lag, live queue time and monotonic processing time distinct."""
+    event = conn.execute("""
+        SELECT count(*) AS event_arrival_samples,
+               avg(extract(epoch FROM arrival_at - occurred_at))::float AS mean_event_arrival_seconds
+        FROM transactions
+    """).fetchone()
+    detection = conn.execute("""
+        WITH first_detection AS (
+            SELECT DISTINCT ON (e.incident_id) e.detected_at, j.enqueued_at
+            FROM usage_detection_events e
+            JOIN usage_stream_jobs j USING (batch_id)
+            JOIN assessment_runs r ON r.batch_id=e.batch_id AND r.rule_version='ra-v1'
+            WHERE j.state='completed' AND r.processing_ms IS NOT NULL
+              AND e.detected_at BETWEEN j.enqueued_at AND j.finished_at
+            ORDER BY e.incident_id, e.detected_at, e.batch_id
+        )
+        SELECT count(*) AS detection_samples,
+               avg(extract(epoch FROM detected_at - enqueued_at))::float AS mean_detection_seconds
+        FROM first_detection
+    """).fetchone()
+    processing = conn.execute("""
+        SELECT count(*) AS assessment_samples, avg(r.processing_ms) AS mean_assessment_ms
+        FROM assessment_runs r JOIN usage_stream_jobs j USING (batch_id)
+        WHERE j.state='completed' AND r.processing_ms IS NOT NULL
+    """).fetchone()
+    return {**event, **detection, **processing}
+
+
+def workflow_times(conn):
+    """Read the current lifecycle of each incident from successful audit entries."""
+    rows = conn.execute("""
+        SELECT target,action,recorded_at FROM audit_events
+        WHERE (action='alarm.correlate' AND result='linked')
+           OR (action='incident.associate' AND result='verified')
+           OR (action IN ('incident.confirm','incident.recover','incident.reconcile','incident.reopen')
+               AND result='ok')
+        ORDER BY seq
+    """)
+    timelines = {}
+    for row in rows:
+        scope, action, at = row["target"], row["action"], row["recorded_at"]
+        if action == "incident.reopen":
+            timelines.pop(scope, None)
+            continue
+        stamps = timelines.setdefault(scope, {})
+        if action in ("incident.reconcile", "incident.recover"):
+            stamps[action] = at
+        else:
+            stamps.setdefault(action, at)
+    return timelines
+
+
+def workflow_metrics(incidents, timelines):
+    """Count only ordered pairs. A reopened or invalidated case cannot certify past relief."""
+    samples = {
+        "alarm_to_association": [],
+        "association_to_confirm": [],
+        "confirm_to_recovery": [],
+        "alarm_to_rollback": [],
+        "confirm_to_relief": [],
+    }
+
+    def record(key, start, end):
+        if start is not None and end is not None and end >= start:
+            samples[key].append((end - start).total_seconds())
+
+    for incident in incidents:
+        stamps = timelines.get(incident["id"], {})
+        alarm = stamps.get("alarm.correlate")
+        identified = stamps.get("incident.associate")
+        confirmed = stamps.get("incident.confirm")
+        recovered = stamps.get("incident.recover")
+        record("alarm_to_association", alarm, identified)
+        record("association_to_confirm", identified, confirmed)
+        if incident["recovery_verified"]:
+            record("confirm_to_recovery", confirmed, recovered)
+            if incident["rollback_done"]:
+                record("alarm_to_rollback", alarm, recovered)
+        if (
+            incident["reconciled"]
+            and incident["gross_overcharge_paise"] > 0
+            and not incident["outstanding_paise"]
+        ):
+            record("confirm_to_relief", confirmed, stamps.get("incident.reconcile"))
+
+    totals = {}
+    for name, values in samples.items():
+        totals[f"{name}_samples"] = len(values)
+        totals[f"mean_{name}_seconds"] = fmean(values) if values else None
+    return totals
+
+
 def metrics(conn, attempts):
     incidents = [revenue.summary(conn, i) for i in conn.execute("SELECT * FROM incidents").fetchall()]
     # Recovered revenue requires a late OCS debit with independent forwarding
@@ -388,17 +513,6 @@ def metrics(conn, attempts):
         ) p ON p.net>0
         WHERE NOT f.is_control AND a.source_status='missing_forward' AND a.expected_paise IS NOT NULL
     """).fetchone()["total"]
-    detection = conn.execute("""
-        WITH first_detection AS (
-            SELECT incident_id,min(detected_at) AS at FROM usage_detection_events GROUP BY incident_id
-        ), source_times AS (
-            SELECT f.incident_id,min(t.arrival_at) AS first_arrival FROM finance_scope_transactions f
-            JOIN transactions t ON t.id=f.transaction_id WHERE NOT f.is_control GROUP BY f.incident_id
-        )
-        SELECT count(*) AS detection_samples,
-               avg(extract(epoch FROM (d.at-s.first_arrival)))::float AS mean_detection_seconds
-        FROM first_detection d JOIN source_times s USING(incident_id) WHERE d.at>=s.first_arrival
-    """).fetchone()
     in_progress = [row for row in incidents if row["status"] != "CLOSED"]
     return {
         "outstanding_paise": sum(row["outstanding_paise"] for row in incidents),
@@ -406,7 +520,8 @@ def metrics(conn, attempts):
         "recovered_revenue_paise": recovered,
         "open_incidents": len(in_progress),
         **conn.execute("SELECT complaint_count FROM ops_complaint_totals").fetchone(),
-        **detection,
+        **processing_metrics(conn),
+        **workflow_metrics(incidents, workflow_times(conn)),
         **usage_metrics(conn),
         **ai_metrics(attempts),
     }

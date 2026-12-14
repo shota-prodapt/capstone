@@ -122,6 +122,12 @@ class Run(Payload):
     rule_version: Literal["ra-v1"]
 
 
+class TimedCursor(psycopg.Cursor):
+    def execute(self, *args, **kwargs):
+        with monitor.time_component("postgres"):
+            return super().execute(*args, **kwargs)
+
+
 def create_app(*, boundary=None):
     dsn_file = os.getenv("P9_DATABASE_URL_FILE")
     dsn = Path(dsn_file).read_text().strip() if dsn_file else os.getenv("P9_DATABASE_URL")
@@ -130,13 +136,17 @@ def create_app(*, boundary=None):
 
     options = conninfo_to_dict(dsn).get("options", "")
 
+    timing_enabled = os.getenv("P9_TIMING") == "1"
+
     def connect():
-        return psycopg.connect(
-            dsn,
-            row_factory=dict_row,
-            connect_timeout=3,
-            options=options + " -c statement_timeout=12000 -c lock_timeout=6000 -c timezone=UTC",
-        )
+        with monitor.time_component("postgres"):
+            return psycopg.connect(
+                dsn,
+                row_factory=dict_row,
+                connect_timeout=3,
+                cursor_factory=TimedCursor if timing_enabled else psycopg.Cursor,
+                options=options + " -c statement_timeout=12000 -c lock_timeout=6000 -c timezone=UTC",
+            )
 
     app = FastAPI(title="Telecom Revenue Assurance Copilot", docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
@@ -169,7 +179,13 @@ def create_app(*, boundary=None):
             "http.request", record_exception=False, set_status_on_exception=False
         ) as span:
             try:
-                response = await call_next(request)
+                capture = timing_enabled and request.url.path in {"/search", "/explain", "/imports", "/runs"}
+                with monitor.collect_timings(capture) as timings:
+                    response = await call_next(request)
+                if timings and response.status_code < 400:
+                    response.headers["Server-Timing"] = ", ".join(
+                        f"{name};dur={duration:.2f}" for name, duration in sorted(timings.items())
+                    )
             except Exception as exc:
                 boundary.observe(
                     "stderr",

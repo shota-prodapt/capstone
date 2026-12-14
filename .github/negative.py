@@ -17,6 +17,8 @@ name, keys, value = choices[group]
 with TemporaryDirectory() as directory:
     path = Path(directory)
     for file in (
+        "trial.json",
+        "node.tap",
         "candidate.zip",
         "dependencies.json",
         "tests.xml",
@@ -35,8 +37,10 @@ with TemporaryDirectory() as directory:
         raise SystemExit("Baseline already contains the injected condition")
     node[keys[-1]] = value
     target.write_text(json.dumps(data))
+    command = [sys.executable, "-B", "tools/phase9_gate.py", "--profile", "ci", str(path)]
+    subprocess.run([*command, "--seal"], check=True)
     run = subprocess.run(
-        [sys.executable, "-B", "tools/phase9_gate.py", "--baseline-only", str(path)],
+        [*command, "--baseline-only"],
         text=True,
         capture_output=True,
     )

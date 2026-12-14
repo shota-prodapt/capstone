@@ -6,6 +6,7 @@ is rendered. The local transport is independent of cloud credentials and proxies
 """
 
 import json
+import os
 import re
 from dataclasses import dataclass
 
@@ -13,10 +14,13 @@ import httpx
 
 from .business_grounding import FIXED_INSTRUCTIONS, BusinessAnswer
 from .grounding import match_claim
+from .monitor import time_component
 from .privacy import PrivacyViolation
 
-CHAT_URL = "http://127.0.0.1:55961/v1/chat/completions"
-EMBED_URL = "http://127.0.0.1:55962/v1/embeddings"
+# Validation has its own loopback listeners, so stopping a test model leaves the demo running.
+_CHAT_PORT = 55991 if os.getenv("P9_VALIDATION") == "1" else 55961
+CHAT_URL = f"http://127.0.0.1:{_CHAT_PORT}/v1/chat/completions"
+EMBED_URL = f"http://127.0.0.1:{_CHAT_PORT + 1}/v1/embeddings"
 DIMENSIONS = 384
 
 # The local encoder receives only standardized billing vocabulary. An arbitrary name,
@@ -238,7 +242,8 @@ class LocalRag:
                 self.boundary.observe("embed_query", payload["input"][-1])
             if not authorized():
                 raise PermissionError("authorization_changed")
-            response = client.send(request)
+            with time_component("llm" if chat else "bge"):
+                response = client.send(request)
             self.boundary.observe("raw_response" if chat else "embed_response", response.content)
             response.raise_for_status()
             body = response.json()

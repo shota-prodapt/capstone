@@ -5,7 +5,6 @@ import ast
 import json
 import re
 from copy import deepcopy
-from hashlib import sha256
 from importlib.metadata import version
 from pathlib import Path
 from xml.etree import ElementTree
@@ -13,10 +12,12 @@ from xml.etree import ElementTree
 if __package__:
     from .phase9_candidate import stage, verify
     from .phase9_chroma import verify as verify_binary
+    from .phase9_evidence import checked_inputs, seal
     from .phase9_scan import CARGO_SHA
 else:
     from phase9_candidate import stage, verify
     from phase9_chroma import verify as verify_binary
+    from phase9_evidence import checked_inputs, seal
     from phase9_scan import CARGO_SHA
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,6 +27,7 @@ GROUPS = {
         "test_phase9_data",
         "test_phase9_full_data",
         "test_phase9_monitoring",
+        "test_phase9_load",
         "test_phase9_ledger",
     ),
     "privacy": (
@@ -36,6 +38,7 @@ GROUPS = {
         "test_phase9_closure",
         "test_phase9_candidate",
         "test_phase9_stack",
+        "test_phase9_evidence",
     ),
     "ai": (
         "test_phase9_copilot",
@@ -44,6 +47,7 @@ GROUPS = {
         "test_phase9_bill_snapshot",
         "test_phase9_business_live",
         "test_phase9_rag",
+        "test_phase9_independent",
         "test_phase9_models",
         "test_phase9_compare",
     ),
@@ -177,6 +181,10 @@ def main():
         action="store_true",
         help="Check the supplied measurements without running the internal controls.",
     )
+    parser.add_argument("--profile", choices=("ci", "mac"), default="mac")
+    parser.add_argument(
+        "--seal", action="store_true", help="Check and capture the freshly generated results."
+    )
     args = parser.parse_args()
     path = args.directory
     files = {"http": "integration.json", "fault": "fault.json", "ai": "thresholds.json", "billing": "ai.json"}
@@ -197,18 +205,10 @@ def main():
     data.update(
         tests=inspect_tests(path / "tests.xml"), static_and_dependencies=local_checks() and bool(clean)
     )
-    data["inputs"] = {
-        name: sha256((path / name).read_bytes()).hexdigest()
-        for name in (*files.values(), "tests.xml", "candidate.zip", "dependencies.json")
-    }
-    data["inputs"]["source"] = sha256(
-        b"".join(
-            str(p.relative_to(ROOT)).encode() + b"\0" + sha256(p.read_bytes()).digest()
-            for folder in ("app", "tests", "tools", "eval")
-            for p in sorted((ROOT / folder).rglob("*"))
-            if p.is_file() and "__pycache__" not in p.parts
-        )
-    ).hexdigest()
+    if args.seal:
+        seal(path, args.profile)
+        return
+    data["inputs"] = checked_inputs(path, args.profile)
     if args.baseline_only:
         failed = record(data, path / "review.json", promote=True)
         if failed:

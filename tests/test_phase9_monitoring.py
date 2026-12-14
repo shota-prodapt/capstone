@@ -22,6 +22,7 @@ from app.bootstrap import initialize
 from app.main import create_app
 from app.privacy import PrivacyBoundary
 from app.security import digest, verify_audit
+from tools.phase9_kpi import report, rollback_observation
 from tools.phase9_smoke import Trial, action, approve, execute_request, expect, propose
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -192,7 +193,18 @@ def test_stream_process_stop_replay_and_trace(monitoring, record_property):
         == "healthy"
     )
     assert verify_audit(conn.execute("SELECT * FROM audit_events ORDER BY seq").fetchall())
-    assert monitor.metrics(conn, [])["detection_samples"] == 2
+    timings = monitor.metrics(conn, [])
+    assert timings["detection_samples"] == timings["assessment_samples"] == 2
+    assert timings["mean_detection_seconds"] >= 61
+    assert timings["mean_assessment_ms"] > 0
+    # Shifting the synthetic event calendar must never change elapsed processing times.
+    original = monitor.processing_metrics(conn)
+    with conn.transaction(force_rollback=True):
+        conn.execute("UPDATE transactions SET occurred_at=occurred_at-interval '7 days' WHERE id='T011'")
+        shifted = monitor.processing_metrics(conn)
+        assert shifted["mean_event_arrival_seconds"] > original["mean_event_arrival_seconds"]
+        assert shifted["mean_detection_seconds"] == original["mean_detection_seconds"]
+        assert shifted["mean_assessment_ms"] == original["mean_assessment_ms"]
 
 
 def test_s5_business_numbers_distinguish_losses_from_recovery(monitoring):
@@ -221,6 +233,7 @@ def test_s5_http_trace_shared_across_intake_worker_ai_and_approval(monitoring, m
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("P9_DATABASE_URL", dsn)
     monkeypatch.setenv("P9_INBOX", str(tmp_path))
+    monkeypatch.setenv("P9_TIMING", "1")
     monkeypatch.setenv("P9_LIVE_SMOKE", "0")
     app = create_app()
     accounts = json.loads((tmp_path / "accounts.json").read_text())
@@ -244,7 +257,10 @@ def test_s5_http_trace_shared_across_intake_worker_ai_and_approval(monitoring, m
     with conn.transaction():
         assert monitor.drain_one(conn)["batch_id"] == intake["id"]
     incident = action(ra, "INC-42", "confirm")
-    answer = expect(ra.send("/explain", {"scope_id": "INC-42", "question": "What changed in deployment?"}))
+    response = ra.send("/explain", {"scope_id": "INC-42", "question": "What changed in deployment?"})
+    assert response.headers["server-timing"].startswith("postgres;dur=")
+    assert float(response.headers["server-timing"].split("=")[1]) > 0
+    answer = expect(response)
     assert answer["status"] == "answer" and answer["citations"]
     rollback = propose(ra, "INC-42", "rollback", incident["version"])
     rollback = approve(finance, approve(ops, rollback))
@@ -265,6 +281,15 @@ def test_s5_http_trace_shared_across_intake_worker_ai_and_approval(monitoring, m
     assert s5["metrics"]["stream_completed"] == 1 and s5["metrics"]["detection_samples"] == 1
     assert s5["metrics"]["copilot_samples"] == 1
     assert s5["metrics"]["ai_requests"] == 0
+    assert s5["metrics"]["confirm_to_recovery_samples"] == 0
+    assert s5["metrics"]["association_to_confirm_samples"] == 1
+    assert s5["metrics"]["alarm_to_association_samples"] == 1
+    assert action(ops, "INC-42", "recover")["recovery_verified"]
+    result = report(conn, None)
+    assert result["rollback"]["release_to_verification_seconds"] is None
+    assert result["metrics"]["confirm_to_recovery_samples"] == 1
+    assert result["metrics"]["alarm_to_rollback_samples"] == 1
+    assert result["metrics"]["mean_confirm_to_relief_seconds"] is None
 
 
 def test_ai_cost_and_http_denominators():
@@ -308,3 +333,51 @@ def test_s5_incomplete_partner_statement_does_not_count_estimated_loss(monitorin
     after = monitor.metrics(conn, [])
     assert after["at_risk_revenue_paise"] == baseline["at_risk_revenue_paise"] - 12000
     assert after["recovered_revenue_paise"] == 0
+
+
+def test_workflow_clocks_require_matching_verified_milestones():
+    release = datetime(2026, 12, 14, tzinfo=timezone.utc)
+    stamps = {
+        "alarm.correlate": release + timedelta(seconds=45),
+        "incident.associate": release + timedelta(seconds=60),
+        "incident.confirm": release + timedelta(seconds=240),
+        "incident.recover": release + timedelta(seconds=900),
+        "incident.reconcile": release + timedelta(seconds=1200),
+    }
+    incident = {
+        "id": "INC-42",
+        "recovery_verified": True,
+        "rollback_done": True,
+        "reconciled": True,
+        "gross_overcharge_paise": 500000,
+        "outstanding_paise": 0,
+    }
+    results = monitor.workflow_metrics([incident], {"INC-42": stamps})
+    assert results["mean_alarm_to_association_seconds"] == 15
+    assert results["mean_association_to_confirm_seconds"] == 180
+    assert results["mean_confirm_to_recovery_seconds"] == 660
+    assert results["mean_alarm_to_rollback_seconds"] == 855
+    assert results["mean_confirm_to_relief_seconds"] == 960
+    assert rollback_observation(incident, stamps, release)["release_to_verification_seconds"] == 900
+    with pytest.raises(ValueError):
+        rollback_observation(incident, stamps, release.replace(tzinfo=None))
+    with pytest.raises(ValueError):
+        rollback_observation(incident, stamps, release + timedelta(seconds=100))
+    incident.update(recovery_verified=False, reconciled=False)
+    reset = monitor.workflow_metrics([incident], {"INC-42": stamps})
+    assert reset["confirm_to_recovery_samples"] == reset["confirm_to_relief_samples"] == 0
+    assert reset["mean_alarm_to_rollback_seconds"] is None
+
+
+def test_component_observations_are_request_local_and_opt_in():
+    with monitor.collect_timings(True) as first:
+        with monitor.time_component("bge"):
+            pass
+        with monitor.collect_timings(False) as disabled:
+            with monitor.time_component("llm"):
+                pass
+            assert disabled is None
+        with monitor.collect_timings(True) as second:
+            with monitor.time_component("chroma"):
+                pass
+    assert list(first) == ["bge"] and list(second) == ["chroma"]

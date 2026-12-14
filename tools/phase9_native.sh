@@ -5,13 +5,13 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 umask 077
 phase9_python="${P9_PYTHON:-.venv-p9/bin/python}"
 phase9_postgres="${P9_PG_BIN:-$PWD/private/pg16/bin}"
-phase9_home="$PWD/private/native-v6"
+phase9_home="$PWD/private/native-v7"
 export P9_ACCOUNTS_FILE="$phase9_home/accounts.json"
 if [[ ! -x "$phase9_postgres/pg_ctl" ]]; then
     printf '%s\n' 'Set P9_PG_BIN to the PostgreSQL 16 bin directory.' >&2
     exit 2
 fi
-phase9_port="${P9_PORT:-8849}"
+phase9_port="${P9_PORT:-8859}"
 mkdir -p "$phase9_home" "$PWD/private/inbox"
 chmod 700 "$PWD/private" "$phase9_home" "$PWD/private/inbox"
 case "${1:-}" in

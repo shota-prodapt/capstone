@@ -233,7 +233,7 @@ def capture_untrusted_complaint(accounts, admin_dsn):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--accounts", type=Path, default=Path("private/accounts.json"))
+    parser.add_argument("--accounts", type=Path, required=True)
     parser.add_argument("--chroma-url", help="Existing dedicated local Chroma endpoint")
     parser.add_argument(
         "--admin-dsn-file", type=Path, help="Dedicated test database control for the complaint fixture"

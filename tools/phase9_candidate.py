@@ -86,7 +86,13 @@ def stage(path, expected):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
+    parser.add_argument("--profile", choices=("mac", "ci"), default="mac")
     args = parser.parse_args()
+    if __package__:
+        from .phase9_evidence import begin
+    else:
+        from phase9_evidence import begin
+    begin(args.directory, args.profile)
     location = args.directory / "candidate.zip"
     with location.open("xb") as target:
         target.write(archive())

@@ -21,8 +21,8 @@ from pathlib import Path
 PRIVATE = Path(__file__).resolve().parents[1] / "private"
 MODELS = PRIVATE / "models"
 BUILD = "b13171"
-CHAT_PORT = 55961
-EMBED_PORT = 55962
+CHAT_PORT = 55991 if os.getenv("P9_VALIDATION") == "1" else 55961
+EMBED_PORT = CHAT_PORT + 1
 
 
 @dataclass(frozen=True)

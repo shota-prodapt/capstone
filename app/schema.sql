@@ -186,9 +186,13 @@ CREATE TABLE IF NOT EXISTS assessment_runs (
     batch_id text NOT NULL REFERENCES source_batches(id),
     rule_version text NOT NULL,
     result jsonb NOT NULL,
-    evaluated_at timestamptz NOT NULL DEFAULT now(),
+    evaluated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (batch_id, rule_version)
 );
+
+-- Old runs used transaction start time. Only new observations carry a measured duration.
+ALTER TABLE assessment_runs ADD COLUMN IF NOT EXISTS processing_ms double precision CHECK (processing_ms >= 0);
+ALTER TABLE assessment_runs ALTER COLUMN evaluated_at SET DEFAULT clock_timestamp();
 
 -- Source incident_id is a fixture hint. The active cohort is defined by the
 -- server-side incident window and the immutable source event dimensions.

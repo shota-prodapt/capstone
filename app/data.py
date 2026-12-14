@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 from io import BytesIO, StringIO
 from pathlib import Path
+from time import perf_counter
 from zlib import error as CompressionError
 
 from psycopg import connect
@@ -888,6 +889,7 @@ def _evaluated(conn, result, scopes):
 
 def run_source(conn, batch_id, rule_version="ra-v1"):
     """Snapshot a named assessment, with a hold for staged-only input."""
+    started = perf_counter()
     if rule_version != "ra-v1":
         raise ValueError("unsupported_rule_version")
     conn.execute("SELECT pg_advisory_xact_lock(%s)", (SEED_LOCK,))
@@ -925,8 +927,8 @@ def run_source(conn, batch_id, rule_version="ra-v1"):
     else:
         result.update(status="held", reason="approved_tariff_and_ocs_sources_not_linked")
     conn.execute(
-        "INSERT INTO assessment_runs (batch_id,rule_version,result) VALUES (%s,%s,%s)",
-        (batch_id, rule_version, Jsonb(result)),
+        "INSERT INTO assessment_runs (batch_id,rule_version,result,processing_ms) VALUES (%s,%s,%s,%s)",
+        (batch_id, rule_version, Jsonb(result), (perf_counter() - started) * 1000),
     )
     return {**result, "replayed": False}
 

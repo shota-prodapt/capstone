@@ -33,6 +33,7 @@ from .copilot_catalog import DUPLICATE_POLICY as DUPLICATE_POLICY
 from .copilot_catalog import DUPLICATE_POSTING as DUPLICATE_POSTING
 from .copilot_catalog import TARIFF as TARIFF
 from .copilot_catalog import seed_copilot as seed_copilot
+from .monitor import time_component
 from .privacy import QUESTION_MAX_LENGTH, PrivacyBoundary, PrivacyViolation
 from .rag import DIMENSIONS, Generation, LocalRag, query_for_embedding, rerank_evidence
 from .vector_search import Chroma, _combine_ranks, _vector_ok, local_embedding
@@ -275,7 +276,8 @@ class Copilot:
             (key, item.version, vector)
             for (key, item), vector in zip(allowed.items(), vectors[:-1], strict=True)
         ]
-        ranking, _ = self.vector.rank(entries, vectors[-1], semantic=True)
+        with time_component("chroma"):
+            ranking, _ = self.vector.rank(entries, vectors[-1], semantic=True)
         health["vector_search"] = "healthy" if ranking else "unavailable"
         return ranking
 

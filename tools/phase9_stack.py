@@ -67,6 +67,7 @@ def ready(child, url, timeout=90):
 
 def app_environment(mode, port):
     env = dict(os.environ)
+    env.pop("P9_VALIDATION", None)
     for key in ("P9_SNAPSHOT_EXPLANATIONS", "P9_CHROMA_URL", "P9_DATABASE_URL", "P9_DATABASE_URL_FILE"):
         env.pop(key, None)
     env.update(
@@ -131,7 +132,7 @@ def serve(mode, port):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("local", "cloud", "rules"), default="local")
-    parser.add_argument("--port", type=int, default=8849)
+    parser.add_argument("--port", type=int, default=8859)
     args = parser.parse_args()
     os.umask(0o077)
     signal.signal(signal.SIGTERM, signal.default_int_handler)

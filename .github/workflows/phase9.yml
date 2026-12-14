@@ -54,10 +54,10 @@ jobs:
           mkdir -p private/report
           unset OPENAI_API_KEY
           python -B tools/phase9_chroma.py install
+          python -B tools/phase9_candidate.py private/report --profile ci
           python -B tools/phase9_scan.py | tee private/report/dependencies.json
-          python -B tools/phase9_candidate.py private/report
           python -B -m zipfile -e private/report/candidate.zip private/unpacked
-          node --test tests/test_phase9_copilot_presentation.mjs
+          node --test --test-reporter=tap tests/test_phase9_copilot_presentation.mjs | tee private/report/node.tap
           python -B tools/phase9_chroma.py run --port 8810 >private/chroma.log 2>&1 &
           vector_pid=$!
           trap 'kill "$vector_pid" 2>/dev/null || true' EXIT
@@ -84,9 +84,9 @@ jobs:
           api_pid=$!
           trap 'kill "$api_pid" "$vector_pid" 2>/dev/null || true' EXIT
           curl -fsS --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:8809/health
-          python -B -m tools.phase9_ai_eval --url http://127.0.0.1:8809 --output private/report/ai.json >/dev/null
-          python -B -m tools.phase9_smoke --admin-dsn-file private/admin.dsn >private/report/integration.json
-          python -B -m tools.phase9_fault_smoke --admin-dsn-file private/admin.dsn --chroma-url "$P9_TEST_CHROMA_URL" >private/report/fault.json
+          python -B -m tools.phase9_ai_eval --accounts private/accounts.json --url http://127.0.0.1:8809 --output private/report/ai.json >/dev/null
+          python -B -m tools.phase9_smoke --accounts private/accounts.json --url http://127.0.0.1:8809 --admin-dsn-file private/admin.dsn >private/report/integration.json
+          python -B -m tools.phase9_fault_smoke --accounts private/accounts.json --admin-dsn-file private/admin.dsn --chroma-url "$P9_TEST_CHROMA_URL" >private/report/fault.json
 
       - name: Verify functional rejection for a one-paise mismatch
         run: python -B .github/negative.py functional
@@ -98,13 +98,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python -B tools/phase9_gate.py private/report | tee private/report/ci.json
+          python -B tools/phase9_gate.py private/report --profile ci --seal
+          python -B tools/phase9_gate.py private/report --profile ci | tee private/report/ci.json
           test -s private/report/review.json
           cmp private/report/candidate.zip private/report/staging/phase9.zip
           python -B tools/check_package.py
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           mkdir -p reports
           cp private/report/{ci,review,integration,thresholds,fault,ai,dependencies}.json reports/
+          cp private/report/{trial.json,measurements.json,node.tap} reports/
           echo "$GITHUB_SHA" > reports/commit.txt
           echo 'This is simulator evidence only. Only the simulator archive is staged.' >> "$GITHUB_STEP_SUMMARY"
           echo '### Phase 9 simulator verification' >> "$GITHUB_STEP_SUMMARY"

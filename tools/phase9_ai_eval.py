@@ -420,7 +420,7 @@ def live_one_batch(inputs, receipt, *, transport=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url")
-    parser.add_argument("--accounts", type=Path, default=Path("private/accounts.json"))
+    parser.add_argument("--accounts", type=Path, default=None)
     parser.add_argument("--output", type=Path)
     parser.add_argument(
         "--admin-dsn-file", type=Path, help="Seed source snapshots into the dedicated test DB"
@@ -431,6 +431,8 @@ def main():
         "--attempt-receipt", type=Path, help="Private run-level marker to fail closed on retry"
     )
     args = parser.parse_args()
+    if args.url and args.accounts is None:
+        parser.error("provide --accounts for the selected server")
     try:
         verify_frozen()
         sources = json.loads((ROOT / "eval/sources.json").read_text(encoding="utf-8"))

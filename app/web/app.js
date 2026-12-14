@@ -1286,8 +1286,6 @@ const operationalMetricNames = {
   recovered_revenue_paise: "Evidence-backed revenue recovery",
   open_incidents: "Open incidents",
   complaint_count: "Complaints registered",
-  mean_detection_seconds: "Mean measured detection time",
-  detection_samples: "Incidents measured",
   server_error_rate_pct: "Server error rate",
   p50_ms: "Response P50 (ms)",
   copilot_samples: "Copilot requests observed",
@@ -1299,7 +1297,10 @@ function operationalValue(key, value) {
   if (key.endsWith("_paise")) return amount(value);
   if (key === "ai_cost_usd")
     return "USD " + new Intl.NumberFormat("en", { maximumFractionDigits: 6 }).format(value);
-  if (key.endsWith("_seconds")) return numberFormat.format(Math.round(value)) + " s";
+  if (key.endsWith("_seconds")) {
+    if (value > 0 && value < 0.001) return "<0.001 s";
+    return numberFormat.format(value) + " s";
+  }
   if (key.endsWith("_pct")) return numberFormat.format(value) + "%";
   if (typeof value === "boolean") return value ? "Yes" : "No";
   return typeof value === "number" ? numberFormat.format(value) : display(value);
@@ -1374,6 +1375,39 @@ function operationsAudit(events) {
   );
 }
 
+function timingPanel(stats) {
+  const rows = [
+    ["Source event", "Usage to arrival", "event_arrival", "transactions"],
+    ["Processing", "Queue entry to first assessment", "detection", "incidents"],
+    ["Processing", "Assessment duration", "assessment", "batches"],
+    ["Workflow", "Alarm correlation to incident association", "alarm_to_association", "incidents"],
+    ["Workflow", "Association to cause confirmation", "association_to_confirm", "incidents"],
+    ["Workflow", "Confirmation to verified recovery", "confirm_to_recovery", "incidents"],
+    ["Workflow", "Alarm correlation to verified rollback", "alarm_to_rollback", "incidents"],
+    ["Workflow", "Confirmation to reconciled customer credits", "confirm_to_relief", "incidents"],
+  ];
+  return panel(
+    "Elapsed time",
+    makeTable(
+      ["Clock", "Interval", "Mean", "Observations"],
+      rows.map(([clock, label, key, unit]) => {
+        const field = "mean_" + key + (key === "assessment" ? "_ms" : "_seconds");
+        const value = stats[field];
+        const duration =
+          key === "assessment" && value != null
+            ? numberFormat.format(value) + " ms"
+            : operationalValue(field, value);
+        return [clock, label, duration, count(stats[key + "_samples"]) + " " + unit];
+      }),
+    ),
+    element(
+      "p",
+      { className: "context" },
+      "Source times come from synthetic records. Processing uses observed queue and assessment times. Workflow intervals use paired audit events in the current incident lifecycle.",
+    ),
+  );
+}
+
 async function systemHealth() {
   const data = await request("/ops");
   const stats = data.metrics || {};
@@ -1395,16 +1429,10 @@ async function systemHealth() {
             "outstanding_paise",
             "open_incidents",
             "complaint_count",
-            "mean_detection_seconds",
-            "detection_samples",
           ]),
-          element(
-            "p",
-            { className: "context" },
-            "Detection time uses the first canonical usage arrival and the first completed assessment.",
-          ),
         )
       : null,
+    Object.hasOwn(stats, "detection_samples") ? timingPanel(stats) : null,
     Object.keys(stats).length
       ? panel(
           "Usage processing",

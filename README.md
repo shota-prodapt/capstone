@@ -16,7 +16,7 @@ export P9_PG_BIN="/path/to/postgresql-16/bin"
 P9_LIVE_BUSINESS=0 P9_LIVE_SMOKE=0 bash tools/phase9_native.sh start
 ```
 
-Open [the simulator](http://127.0.0.1:8849/). The first launch generates local credentials in `private/native-v6/accounts.json`. Keep this file on the host. Stop the web server with Ctrl+C, then run `bash tools/phase9_native.sh stop` in the same shell. Restarting preserves the demo database. Use an isolated checkout and a fresh database for another full replay.
+Open [the simulator](http://127.0.0.1:8859/). The first launch generates local credentials in `private/native-v7/accounts.json`. Keep this file on the host. Stop the web server with Ctrl+C, then run `bash tools/phase9_native.sh stop` in the same shell. Restarting preserves the demo database. Use an isolated checkout and a fresh database for another full replay.
 
 | Role | Account | First task |
 |---|---|---|
@@ -40,13 +40,23 @@ Three checks run the same gate on copies of the measurements. Each changes just 
 shasum -a 256 -c eval/rc1.sha256
 ```
 
-For the full macOS test suite, start the local database and a dedicated Chroma instance in a separate environment. Use the standalone Rust server described below on port 55963. The browser replay requires Node.js 24 and Chrome on macOS.
+For the Mac suite install the model and Chroma files below. Use Chrome, Node 24 or later, PostgreSQL 16 and an Apple Silicon Mac. Run from the project root.
 
 ```bash
-export P9_TEST_DATABASE_URL="$(cat private/native-v6/admin.dsn)"
-export P9_TEST_CHROMA_URL=http://127.0.0.1:55963
-P9_LIVE_SMOKE=0 .venv-p9/bin/python -B -m pytest -q -p no:cacheprovider
+"$P9_PYTHON" -B -m tools.phase9_verify doctor
+"$P9_PYTHON" -B -m tools.phase9_verify verify
 ```
+
+The runner creates a new private report, fresh PostgreSQL clusters, a separate vector store and loopback listeners on 55991–55996. It checks package advisories online. Paid generation is opt-in via `verify --cloud` and a server-only API key. The default replay exercises local inference, cloud timeouts, the app without models and the app with only retrieval. The final gate checks the measured ZIP, trial, execution inputs, measurements and test results. Keep private directories on the Mac. Use the Git revision for tests and the ZIP for serving.
+
+To create a persistent evaluation sandbox, run `"$P9_PYTHON" -B -m tools.phase9_verify init-lab`. Set RUN to the printed simulator root. The demo uses a separate database. From the original root run the following small rules-only workload, then stop the sandbox.
+
+```bash
+"$P9_PYTHON" -B -m tools.phase9_load --scenario mixed --admin-dsn-file "$RUN/private/native-v7/admin.dsn" --workers 2 --requests 4
+bash "$RUN/tools/phase9_native.sh" stop
+```
+
+Use `tools.phase9_independent --help` via Python -m for synthetic questions, a separate answer key, optional versioned documents and manual A/B/C measurements. The development smoke compares rules and local AI. Extra documents use a temporary text and embedding index. S5 distinguishes event lag, queue and assessment times, and observed business milestones. Only a measured release origin can establish rollback time from deployment.
 
 ### Data and scope
 
@@ -56,9 +66,9 @@ P9_LIVE_SMOKE=0 .venv-p9/bin/python -B -m pytest -q -p no:cacheprovider
 
 Use fresh synthetic databases for the UI, HTTP replay and evaluation. No external seed pack is assumed. The repository contains no customer data or external evaluation service credentials. Approval, posting and recovery use simulators.
 
-- Run `python -m tools.phase9_dataset export private/synthetic-v4 --dsn-file private/native-v6/admin.dsn` and `python -m tools.phase9_dataset verify private/synthetic-v4`. The generated directory stays private. Counts exclude derived postings and alternate representations. Ground truth is isolated under `evaluation-only`.
-- To check the read-only source snapshots, set `P9_SNAPSHOT_EXPLANATIONS=1` on a dedicated test app before starting it. Run `python -m tools.phase9_ai_eval --url http://127.0.0.1:8849 --admin-dsn-file private/native-v6/admin.dsn --accounts private/native-v6/accounts.json --output private/answers.json`. Only typed synthetic source material enters the database. The scorer reads the answer keys separately. This is a self-check, with human evaluation pending.
-- Process queued usage with `python -m tools.phase9_stream_worker --database-url-file private/native-v6/runtime.dsn`. The worker and HTTP assessment share one durable checkpoint. S5 shows lag, observed costs when rates are available and linked audit records.
+- Run `python -m tools.phase9_dataset export private/synthetic-v4 --dsn-file private/native-v7/admin.dsn` and `python -m tools.phase9_dataset verify private/synthetic-v4`. The generated directory stays private. Counts exclude derived postings and alternate representations. Ground truth is isolated under `evaluation-only`.
+- To check the read-only source snapshots, set `P9_SNAPSHOT_EXPLANATIONS=1` on a dedicated test app before starting it. Run `python -m tools.phase9_ai_eval --url http://127.0.0.1:8859 --admin-dsn-file private/native-v7/admin.dsn --accounts private/native-v7/accounts.json --output private/answers.json`. Only typed synthetic source material enters the database. The scorer reads the answer keys separately. This is a self-check, with human evaluation pending.
+- Process queued usage with `python -m tools.phase9_stream_worker --database-url-file private/native-v7/runtime.dsn`. The worker and HTTP assessment share one durable checkpoint. S5 shows lag, observed costs when rates are available and linked audit records.
 - Profile intake discards credentials, identity documents and coordinates. `python -m tools.phase9_protected_intake` accepts restricted synthetic JSON Lines files and a local token key. Subscriber and network keys are pseudonymous. Financial amounts are integer paise. The SQL contracts live in app/schema.sql, app/workflow.sql, app/ops.sql and app/additional_controls.py. They separate raw observations, derived matches, policy/settlement evidence, per-transaction reservations, roles, decisions, simulator entries and delivery checkpoints.
 
 ### Optional offline explanations
@@ -72,7 +82,7 @@ The command above runs the rules engine. For hybrid retrieval and local generati
 "$P9_PYTHON" -B tools/phase9_stack.py --mode local
 ```
 
-The launcher starts Chroma on 55963, BGE on 55962, Qwen on 55961 and the simulator on 8849, all on loopback. To run Chroma alone for tests, use `tools/phase9_chroma.py run --port 55963` with the same interpreter. For a missing installation, use `--mode rules`. Stop the launcher with Ctrl+C and stop PostgreSQL as above.
+The launcher starts Chroma on 55963, BGE on 55962, Qwen on 55961 and the simulator on 8859, all on loopback. To run Chroma alone for tests, use `tools/phase9_chroma.py run --port 55963` with the same interpreter. For a missing installation, use `--mode rules`. Stop the launcher with Ctrl+C and stop PostgreSQL as above.
 
 Cloud mode requires explicit authorization and a server-side OPENAI_API_KEY. Use `--mode cloud` only on dedicated synthetic data. Each database allows one request per supported explanation (duplicate charge and deployment change). Failed validation or a provider outage causes a retry through the local model, then a deterministic explanation. Insufficient authority or inconsistent facts block the answer. Models choose grounded wording. The server controls citations, amounts, approvals and posting.
 

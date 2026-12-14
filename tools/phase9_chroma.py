@@ -19,7 +19,7 @@ import certifi
 ROOT = Path(__file__).resolve().parents[1]
 PRIVATE = ROOT / "private"
 BINARY = PRIVATE / "chroma"
-STORAGE = PRIVATE / "chroma-data"
+STORAGE = PRIVATE / ("chroma-validation" if os.getenv("P9_VALIDATION") == "1" else "chroma-v7")
 VERSION = "1.4.4"
 RELEASE = f"cli-{VERSION}"
 RELEASE_BASE = f"https://github.com/chroma-core/chroma/releases/download/{RELEASE}/"
